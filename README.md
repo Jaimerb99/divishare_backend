@@ -1,39 +1,782 @@
-# divishare_backend
+# DiviShare Backend
 
-This project was created using the [Ktor Project Generator](https://start.ktor.io).
+Backend service for **DiviShare**, an expense-splitting application. Built with Kotlin and Ktor (Netty engine), it exposes a REST API designed around an **offline-first** mobile client.
 
-Here are some useful links to get you started:
+## Table of Contents
 
-* [Ktor Documentation](https://ktor.io/docs/home.html)
-* [Ktor GitHub page](https://github.com/ktorio/ktor)
-* [Ktor Slack chat](https://app.slack.com/client/T09229ZC6/C0A974TJ9). [Request an invite](https://surveys.jetbrains.com/s3/kotlin-slack-sign-up).
+1. [Overview](#1-overview)
+2. [Tech Stack](#2-tech-stack)
+3. [Getting Started](#3-getting-started)
+4. [Configuration](#4-configuration)
+5. [Project Structure](#5-project-structure)
+6. [Architecture](#6-architecture)
+7. [Database](#7-database)
+8. [Data Models (DTOs)](#8-data-models-dtos)
+9. [API Reference](#9-api-reference)
+10. [Business Logic (Services)](#10-business-logic-services)
+11. [Background Jobs](#11-background-jobs)
+12. [Utilities, Security & Localization](#12-utilities-security--localization)
+13. [Testing](#13-testing)
+14. [License](#14-license)
 
-## Features
+---
 
-Here's a list of features included in this project:
+## 1. Overview
 
-| Name                                                                                  | Description                                                                        |
-|---------------------------------------------------------------------------------------|------------------------------------------------------------------------------------|
-| [Content Negotiation](https://start.ktor.io/p/io.ktor/server-content-negotiation)     | Provides automatic content conversion according to Content-Type and Accept headers |
-| [kotlinx.serialization](https://start.ktor.io/p/io.ktor/server-kotlinx-serialization) | Handles JSON serialization using kotlinx.serialization library                     |
-| [Authentication](https://start.ktor.io/p/io.ktor/server-auth)                         | Provides extension point for handling the Authorization header                     |
-| [Authentication JWT](https://start.ktor.io/p/io.ktor/server-auth-jwt)                 | Handles JSON Web Token (JWT) bearer authentication scheme                          |
-| [Exposed](https://start.ktor.io/p/org.jetbrains/server-exposed)                       | Adds Exposed database to your application                                          |
-| [PostgreSQL](https://start.ktor.io/p/org.jetbrains/server-postgres)                   | Adds Postgres database support                                                     |
+Key design decisions:
 
-## Building & Running
+- **Offline-first:** for creation requests (groups, expenses, settlements) the **mobile client generates the UUIDs** and sends them to the server. This lets the app create records locally while offline and sync them once the connection is restored. The server rejects already-existing IDs with a `DuplicateEntityException`.
+- **Incremental sync:** every synced table carries `updatedAt` / `deletedAt` metadata (soft deletes). List endpoints accept `since` and `includeDeleted` parameters so clients only download what changed.
+- **Ghost users:** group members can be people without a registered account (`userId = null`), so they still take part in the group's math.
+- **Audit trail:** every create / update / delete / join action in groups, expenses and settlements is recorded in an activity log.
+- **Authorization by membership:** sensitive actions verify that the caller belongs to the group.
 
-To build or run the project, use one of the following tasks:
+## 2. Tech Stack
 
-| Task              | Description       |
-|-------------------|-------------------|
-| `./gradlew test`  | Run the tests     |
-| `./gradlew build` | Build the project |
-| `./gradlew run`   | Run the server    |
+Versions come from `gradle/libs.versions.toml`.
 
-If the server starts successfully, you'll see the following output:
+| Area            | Technology                                                                         | Version                                |
+|:----------------|:-----------------------------------------------------------------------------------|:---------------------------------------|
+| Framework       | Ktor (Netty engine)                                                                | `3.5.2`                                |
+| Language        | Kotlin (JVM toolchain 21)                                                          | `2.3.21`                               |
+| Database        | PostgreSQL (JDBC driver)                                                           | `42.7.13`                              |
+| ORM             | JetBrains Exposed (`core`, `jdbc`, `java-time`)                                    | `0.45.0`                               |
+| Connection pool | HikariCP                                                                           | `5.1.0`                                |
+| Auth & security | Ktor Auth JWT, jBCrypt                                                             | Ktor `3.5.2`, jBCrypt `0.4`            |
+| Serialization   | `kotlinx.serialization` (JSON)                                                     | Kotlin `2.3.21`                        |
+| Error handling  | Ktor StatusPages                                                                   | `3.5.2`                                |
+| Images          | Cloudinary (`cloudinary-http44`)                                                   | `1.36.0`                               |
+| Email           | JavaMail (`javax.mail`)                                                            | `1.6.2`                                |
+| Logging         | Logback Classic                                                                    | `1.5.37`                               |
+| Testing         | JUnit 5 (`kotlin-test-junit5`), MockK, Testcontainers (PostgreSQL), Ktor Test Host | MockK `1.14.6`, Testcontainers `2.0.2` |
+
+Project coordinates: group `com.jrb`, version `1.0.0-SNAPSHOT`.
+
+## 3. Getting Started
+
+### Prerequisites
+
+- JDK 21
+- Docker (for the local PostgreSQL database and for the integration tests)
+
+### 1. Start a local PostgreSQL
+
+The application's fallback database settings (see [Configuration](#4-configuration)) match this container:
+
+```bash
+docker run --name divishare-db \
+  -e POSTGRES_USER=admin \
+  -e POSTGRES_PASSWORD=admin \
+  -e POSTGRES_DB=divishare \
+  -p 5432:5432 \
+  -v divishare-pgdata:/var/lib/postgresql \
+  -d postgres:18
+```
+
+> `admin` / `admin` are development-only credentials. The schema is created automatically on startup, so no migration step is needed.
+
+Next time, just run `docker start divishare-db`.
+
+### 2. Run the server
+
+```bash
+./gradlew run
+```
+
+The server listens on `http://0.0.0.0:8080`. Check it with:
 
 ```
-2024-12-04 14:32:45.584 [main] INFO  Application - Application started in 0.303 seconds.
-2024-12-04 14:32:45.682 [main] INFO  Application - Responding at http://0.0.0.0:8080
+GET /health  ->  200 OK
 ```
+
+### Gradle tasks
+
+| Task  | Command           | Description                                                               |
+|:------|:------------------|:--------------------------------------------------------------------------|
+| Run   | `./gradlew run`   | Starts the Netty server on `http://0.0.0.0:8080`                          |
+| Build | `./gradlew build` | Compiles the project and builds the executable                            |
+| Test  | `./gradlew test`  | Runs the JUnit 5 test suite (requires Docker, see [Testing](#13-testing)) |
+
+## 4. Configuration
+
+`src/main/resources/application.yaml` defines the port and the main module:
+
+```yaml
+ktor:
+  deployment:
+    port: 8080
+  application:
+    modules:
+      - com.jrb.MainKt.module
+```
+
+### Database
+
+`DatabaseFactory.init(appConfig)` reads these keys from the Ktor configuration (`application.yaml` or any other config source) and falls back to the defaults below when a key is missing:
+
+| Key                 | Default                                      |
+|:--------------------|:---------------------------------------------|
+| `database.url`      | `jdbc:postgresql://localhost:5432/divishare` |
+| `database.user`     | `admin`                                      |
+| `database.password` | `admin`                                      |
+
+Example override in `application.yaml`:
+
+```yaml
+database:
+  url: jdbc:postgresql://localhost:5432/divishare
+  user: admin
+  password: admin
+```
+
+### Workers
+
+| Key               | Description                                                             |
+|:------------------|:------------------------------------------------------------------------|
+| `workers.enabled` | Set to `false` to skip starting the `CurrencyWorker` (useful in tests). |
+
+### Constants (`utils/Constants.kt`)
+
+The remaining settings are currently defined as compile-time constants:
+
+| Area              | Constant              | Value / meaning                                                                                |
+|:------------------|:----------------------|:-----------------------------------------------------------------------------------------------|
+| JWT               | `JWT_ISSUER`          | `http://localhost:8080/`                                                                       |
+| JWT               | `JWT_AUDIENCE`        | `divishare-users`                                                                              |
+| JWT               | `JWT_EXPIRATION_MS`   | `900_000` (15 minutes)                                                                         |
+| JWT               | `JWT_SECRET`          | HMAC256 signing secret (hardcoded development value)                                           |
+| Password recovery | `PIN_MIN` / `PIN_MAX` | `100000` / `999999` (6-digit PIN)                                                              |
+| Auth              | `PROVIDER_LOCAL`      | `LOCAL` (provider of email/password accounts)                                                  |
+| Account deletion  | `GRACE_PERIOD_DAYS`   | `30`                                                                                           |
+| Email             | SMTP                  | Gmail (`smtp.gmail.com:587`, STARTTLS), sender credentials hardcoded for development           |
+| Images            | Cloudinary            | Cloud name, API key and API secret hardcoded for development; folders `receipts` and `avatars` |
+| Currency          | `EXCHANGE_RATES_URL`  | `https://open.er-api.com/v6/latest/USD`                                                        |
+| Localization      | Languages             | Default `en`, plus `es` (bundle `messages`)                                                    |
+
+> **Warning:** the JWT secret, SMTP credentials and Cloudinary credentials are currently hardcoded in `Constants.kt` for development. Before deploying or publishing the repository, move them to environment variables (or a secrets manager) and rotate the existing values.
+
+## 5. Project Structure
+
+Sources live under `src/main/kotlin` (base package `com.jrb`).
+
+```
+divishare_backend
+├── build.gradle.kts
+├── settings.gradle.kts
+├── gradle/libs.versions.toml        # version catalog
+├── gradle.properties
+├── gradlew / gradlew.bat
+├── src
+│   ├── main
+│   │   ├── kotlin
+│   │   │   ├── main.kt              # application module (startup sequence)
+│   │   │   ├── db                   # Exposed tables
+│   │   │   │   ├── factory/DatabaseFactory
+│   │   │   │   ├── UsersTable.kt
+│   │   │   │   ├── GroupsTable, GroupMembersTable
+│   │   │   │   ├── ExpensesTable, ExpenseSplitsTable
+│   │   │   │   ├── SettlementsTable
+│   │   │   │   ├── ExchangeRatesTable
+│   │   │   │   └── ActivityLogsTable
+│   │   │   ├── models               # DTOs (UserModels, GroupModels, ExpenseModels,
+│   │   │   │                        #   SettlementModels, MediaModels, CurrencyModels,
+│   │   │   │                        #   ActivityLogModels, PaginatedResponse)
+│   │   │   ├── plugins              # Routing.kt, Security.kt, Serialization.kt
+│   │   │   ├── routes               # User, Group, Expense, Settlement, Media,
+│   │   │   │                        #   ActivityLog and Currency routes
+│   │   │   ├── services             # User, Email, Group, Expense, Settlement,
+│   │   │   │                        #   Media and ActivityLog services
+│   │   │   ├── utils                # AppLogger, AuditUtils, AuthUtils.kt, Constants,
+│   │   │   │                        #   Exceptions.kt, Localization.kt, SecurityUtils,
+│   │   │   │                        #   TokenManager
+│   │   │   └── workers              # CurrencyWorker
+│   │   └── resources
+│   │       ├── application.yaml
+│   │       ├── logback.xml
+│   │       └── messages_en.properties / messages_es.properties
+│   └── test
+│       └── kotlin
+│           ├── ServerTest
+│           ├── routes               # AccessControl, ActivityLog, Currency, Expense,
+│           │                        #   Group, Media, Settlement and User route tests
+│           └── support              # AuthHelper, Fixtures, Json, Request, Scenarios,
+│                                    #   TestApp, TestDb
+└── README.md
+```
+
+## 6. Architecture
+
+### Startup sequence
+
+The entry point is `io.ktor.server.netty.EngineMain`, which loads the main module `com.jrb.MainKt.module`:
+
+1. **Database initialization:** `DatabaseFactory.init()` sets up the connection pool and creates the schema.
+2. **Background workers:** starts `CurrencyWorker` (unless `workers.enabled = false`).
+3. **Plugins:** configures Serialization, Security (JWT) and Routing.
+
+### Layers
+
+| Layer    | Responsibility                                                         |
+|:---------|:-----------------------------------------------------------------------|
+| Routes   | HTTP endpoints, parameter parsing (call extensions)                    |
+| Services | Business rules, authorization, transactions (`dbQuery`), audit logging |
+| DB       | Exposed tables and connection management                               |
+| Workers  | Scheduled background jobs                                              |
+| Utils    | Tokens, security checks, audit, logging, localization                  |
+
+### Error handling
+
+Ktor's `StatusPages` catches `BadRequestException`, `DuplicateEntityException`, `SecurityException` and `Throwable`, and returns a localized `GenericResponse` JSON instead of raw stack traces (e.g. `400 Bad Request`, `403 Forbidden`, `409 Conflict`).
+
+```json
+{
+  "success": false,
+  "message": "<localized message>"
+}
+```
+
+### Authentication
+
+Almost every route is protected by Ktor JWT authentication (`Constants.Security.AUTH_JWT_NAME`). The API validates the signature, issuer and audience, and requires a valid `email` claim. Protected endpoints (marked with 🔒 below) need:
+
+```
+Authorization: Bearer <jwt>
+```
+
+Access tokens are short-lived (15 minutes) and carry these claims: `aud`, `iss`, `email`, `userId` and `exp`. Clients renew them with `POST /users/refresh` using a refresh token and their `deviceId`; refresh tokens are rotated on use.
+
+## 7. Database
+
+The schema is defined with JetBrains Exposed and created automatically at startup (`SchemaUtils.create`, no migrations). The connection is managed by the `DatabaseFactory` singleton:
+
+- HikariCP pool with a **maximum of 3 connections**, `autoCommit` disabled and the `TRANSACTION_REPEATABLE_READ` isolation level.
+- It connects **once per JVM**: Exposed keeps the default database in global state, so later `init` calls with the same URL are no-ops (this is what lets every Ktor test application reuse the connection), and switching to a different URL fails.
+- The pool is closed by a JVM shutdown hook.
+- Queries run through `dbQuery { }`, a suspending transaction on `Dispatchers.IO`.
+
+### Entity relationships
+
+```mermaid
+erDiagram
+  UsersTable {
+    UUID id PK
+    String email UK
+    String password_hash "Nullable"
+    String name
+    String auth_provider
+    String reset_pin "Nullable"
+    Boolean is_active
+    Long deleted_at "Nullable"
+  }
+
+  RefreshTokensTable {
+    String email PK, FK
+    String device_id PK
+    String token
+  }
+
+  GroupsTable {
+    UUID id PK
+    String name
+    String currency
+    UUID created_by_id FK
+    Long created_at
+    Long updated_at
+    Long deleted_at "Nullable"
+  }
+
+  GroupMembersTable {
+    UUID id PK
+    UUID group_id FK
+    UUID user_id FK "Nullable (Ghost users)"
+    String name
+    Long updated_at
+    Long deleted_at "Nullable"
+  }
+
+  ExpensesTable {
+    UUID id PK
+    UUID group_id FK
+    UUID paid_by_id FK
+    String description
+    Double amount
+    String category
+    String receipt_url "Nullable"
+    Long created_at
+    Long updated_at
+    Long deleted_at "Nullable"
+  }
+
+  ExpenseSplitsTable {
+    UUID id PK
+    UUID expense_id FK
+    UUID owed_by_id FK
+    Double amount
+    Double percentage
+    Long updated_at
+    Long deleted_at "Nullable"
+  }
+
+  SettlementsTable {
+    UUID id PK
+    UUID group_id FK
+    UUID payer_id FK
+    UUID receiver_id FK
+    Double amount
+    String method
+    Long created_at
+    Long updated_at
+    Long deleted_at "Nullable"
+  }
+
+  ActivityLogsTable {
+    UUID id PK
+    UUID group_id FK
+    UUID user_id FK
+    String entity_type
+    UUID entity_id
+    String action
+    String changes_summary "Nullable"
+    Long created_at
+  }
+
+  ExchangeRatesTable {
+    String currency_code PK
+    Double rate_to_usd
+    Long updated_at
+  }
+
+
+  UsersTable ||--o{ GroupsTable : "createdById"
+  UsersTable ||--o{ GroupMembersTable : "userId (nullable)"
+  UsersTable ||--o{ RefreshTokensTable : "email"
+  UsersTable ||--o{ ActivityLogsTable : "userId"
+
+  GroupsTable ||--o{ GroupMembersTable : "groupId"
+  GroupsTable ||--o{ ExpensesTable : "groupId"
+  GroupsTable ||--o{ SettlementsTable : "groupId"
+  GroupsTable ||--o{ ActivityLogsTable : "groupId"
+
+  GroupMembersTable ||--o{ ExpensesTable : "paidById"
+  GroupMembersTable ||--o{ ExpenseSplitsTable : "owedById"
+  GroupMembersTable ||--o{ SettlementsTable : "payerId / receiverId"
+
+  ExpensesTable ||--o{ ExpenseSplitsTable : "expenseId"
+```
+
+`ExchangeRatesTable` is standalone.
+
+### Identity & authentication
+
+**`UsersTable`**: registered application users.
+
+| Field          | Type      | Description                                                                                                        |
+|----------------|-----------|--------------------------------------------------------------------------------------------------------------------|
+| `id`           | `UUID`    | Primary key (auto-generated)                                                                                       |
+| `email`        | `String`  | Unique index                                                                                                       |
+| `passwordHash` | `String?` | Nullable (OAuth/social logins)                                                                                     |
+| `name`         | `String`  | Display name                                                                                                       |
+| `authProvider` | `String`  | Account provider, e.g. `LOCAL` for email/password accounts (password recovery is only available for `LOCAL` users) |
+| `resetPin`     | `String?` | 6-digit PIN for password resets                                                                                    |
+| `isActive`     | `Boolean` | Defaults to `true`                                                                                                 |
+| `deletedAt`    | `Long?`   | Soft-delete timestamp                                                                                              |
+
+**`RefreshTokensTable`**: refresh tokens, supporting multiple devices per user.
+
+| Field      | Type     | Description                                |
+|------------|----------|--------------------------------------------|
+| `email`    | `String` | References `UsersTable.email` (part of PK) |
+| `deviceId` | `String` | Unique device identifier (part of PK)      |
+| `token`    | `String` | The refresh token                          |
+
+### Groups & members
+
+**`GroupsTable`**
+
+| Field                     | Type     | Description                       |
+|---------------------------|----------|-----------------------------------|
+| `id`                      | `UUID`   | Primary key                       |
+| `name`                    | `String` | Group name                        |
+| `currency`                | `String` | Base currency code (3 chars)      |
+| `createdById`             | `UUID`   | References `UsersTable` (creator) |
+| `createdAt` / `updatedAt` | `Long`   | Sync & audit metadata             |
+| `deletedAt`               | `Long?`  | Soft delete                       |
+
+**`GroupMembersTable`**: participants of a group, including **ghost users** (no registered account). A unique index on `groupId` + `userId` prevents duplicates.
+
+| Field       | Type     | Description                                     |
+|-------------|----------|-------------------------------------------------|
+| `id`        | `UUID`   | Primary key                                     |
+| `groupId`   | `UUID`   | References `GroupsTable`                        |
+| `userId`    | `UUID?`  | References `UsersTable`; `null` for ghost users |
+| `name`      | `String` | Display name (useful for ghosts or nicknames)   |
+| `updatedAt` | `Long`   | Sync metadata                                   |
+| `deletedAt` | `Long?`  | Soft delete                                     |
+
+### Expenses & settlements
+
+**`ExpensesTable`**
+
+| Field                     | Type      | Description                                          |
+|---------------------------|-----------|------------------------------------------------------|
+| `id`                      | `UUID`    | Primary key                                          |
+| `groupId`                 | `UUID`    | References `GroupsTable` (cascades on delete)        |
+| `paidById`                | `UUID`    | References `GroupMembersTable` (restricts on delete) |
+| `description`             | `String`  | What was bought (e.g. "Dinner")                      |
+| `amount`                  | `Double`  | Total cost                                           |
+| `category`                | `String`  | Expense category                                     |
+| `receiptUrl`              | `String?` | Optional receipt image URL                           |
+| `createdAt` / `updatedAt` | `Long`    | Sync metadata                                        |
+| `deletedAt`               | `Long?`   | Soft delete                                          |
+
+**`ExpenseSplitsTable`**: who owes what for a given expense.
+
+| Field        | Type     | Description                                 |
+|--------------|----------|---------------------------------------------|
+| `id`         | `UUID`   | Primary key                                 |
+| `expenseId`  | `UUID`   | References `ExpensesTable`                  |
+| `owedById`   | `UUID`   | References `GroupMembersTable` (the debtor) |
+| `amount`     | `Double` | Exact amount owed                           |
+| `percentage` | `Double` | Percentage of the total expense             |
+| `updatedAt`  | `Long`   | Sync metadata                               |
+| `deletedAt`  | `Long?`  | Soft delete                                 |
+
+**`SettlementsTable`**: payments between members to settle debts.
+
+| Field                     | Type     | Description                                   |
+|---------------------------|----------|-----------------------------------------------|
+| `id`                      | `UUID`   | Primary key                                   |
+| `groupId`                 | `UUID`   | References `GroupsTable`                      |
+| `payerId`                 | `UUID`   | References `GroupMembersTable` (who pays)     |
+| `receiverId`              | `UUID`   | References `GroupMembersTable` (who receives) |
+| `amount`                  | `Double` | Amount settled                                |
+| `method`                  | `String` | e.g. `CASH`, `BIZUM`, `WAIVED`                |
+| `createdAt` / `updatedAt` | `Long`   | Sync metadata                                 |
+| `deletedAt`               | `Long?`  | Soft delete                                   |
+
+### System & audit
+
+**`ExchangeRatesTable`**: currency conversion rates.
+
+| Field | Type | Description |
+|---|---|---|
+| `currencyCode` | `String` | Primary key (3 chars, e.g. `EUR`) |
+| `rateToUsd` | `Double` | Rate against USD |
+| `updatedAt` | `Long` | Last update timestamp |
+
+**`ActivityLogsTable`**: audit trail of what happens inside a group.
+
+| Field            | Type      | Description                                             |
+|------------------|-----------|---------------------------------------------------------|
+| `id`             | `UUID`    | Primary key                                             |
+| `groupId`        | `UUID`    | References `GroupsTable`                                |
+| `userId`         | `UUID`    | References `UsersTable` (registered user who acted)     |
+| `entityType`     | `String`  | `EXPENSE`, `SETTLEMENT`, `MEMBER`, `GROUP`              |
+| `entityId`       | `UUID`    | ID of the affected entity                               |
+| `action`         | `String`  | `CREATE`, `UPDATE`, `DELETE`, `JOIN`, `LEAVE`           |
+| `changesSummary` | `String?` | JSON text with the changes (e.g. `{"field": "amount"}`) |
+| `createdAt`      | `Long`    | Event timestamp                                         |
+
+## 8. Data Models (DTOs)
+
+All payloads are serialized with `kotlinx.serialization`.
+
+### Authentication & identity
+
+| Model                    | Purpose & key fields                                                                        |
+|:-------------------------|:--------------------------------------------------------------------------------------------|
+| `RegisterRequest`        | `email`, `name`, `password`                                                                 |
+| `LoginRequest`           | `email`, `password`, `deviceId`                                                             |
+| `AuthResponse`           | `success`, `message`, and optional `userId`, `token` (JWT), `refreshToken` (default `null`) |
+| `RefreshTokenRequest`    | `email`, `refreshToken`, `deviceId`                                                         |
+| `RecoverPasswordRequest` | `email`                                                                                     |
+| `VerifyPinRequest`       | `email`, `pin`                                                                              |
+| `ResetPasswordRequest`   | `email`, `pin`, `newPassword`                                                               |
+| `GenericResponse`        | `success`, `message`; used for simple acknowledgements and errors                           |
+
+Internally, login uses a `LoginResult` sealed class with the states `Success(userId)`, `InvalidCredentials`, `DeactivatedReactivateNeeded`, `PermanentlyDeleted` and `WrongAuthProvider`.
+
+### Groups & members
+
+| Model                    | Purpose & key fields                                                                                                                             |
+|:-------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------|
+| `GroupDto`               | `id`, `name`, `currency`, `createdById`, `createdAt`, `updatedAt`, optional `deletedAt`, embedded `members` (`GroupMemberDto`, empty by default) |
+| `GroupMemberDto`         | `id`, `groupId`, `userId` (nullable: `null` for ghost users), `name`, `updatedAt`, optional `deletedAt`                                          |
+| `CreateGroupRequest`     | `id` (client-generated), `name`, `currency`, `createdAt`, `initialMembers` (list of `CreateMemberRequest`)                                       |
+| `CreateMemberRequest`    | `userId` (nullable), `name`                                                                                                                      |
+| `AddGroupMembersRequest` | `members`: list of `CreateMemberRequest`                                                                                                         |
+
+### Expenses & splits
+
+| Model                       | Purpose & key fields                                                                                                                                                                  |
+|:----------------------------|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `ExpenseDto`                | `id`, `groupId`, `paidById`, `description`, `amount`, `category`, optional `receiptUrl`, `createdAt`, `updatedAt`, optional `deletedAt`, embedded `splits` (`ExpenseSplitDto`)        |
+| `ExpenseSplitDto`           | `id`, `expenseId`, `owedById`, `amount`, `percentage`, `updatedAt`, optional `deletedAt`                                                                                              |
+| `CreateExpenseRequest`      | Client-generated `id`, `groupId`, `paidById`, `description`, `amount`, `category`, optional `receiptUrl`, `createdAt`, and a mandatory list of `splits` (`CreateExpenseSplitRequest`) |
+| `CreateExpenseSplitRequest` | Client-generated `id`, `owedById`, `amount`, `percentage`                                                                                                                             |
+| `UpdateExpenseRequest`      | `description`, `amount`, `category`, optional `receiptUrl`, `splits` (replaces the previous ones)                                                                                     |
+
+### Settlements
+
+| Model                     | Purpose & key fields                                                                                         |
+|:--------------------------|:-------------------------------------------------------------------------------------------------------------|
+| `SettlementDto`           | `id`, `groupId`, `payerId`, `receiverId`, `amount`, `method`, `createdAt`, `updatedAt`, optional `deletedAt` |
+| `CreateSettlementRequest` | Client-generated `id`, `groupId`, `payerId`, `receiverId`, `amount`, `method`, `createdAt`                   |
+| `UpdateSettlementRequest` | `amount`, `method`                                                                                           |
+
+### Media & uploads
+
+| Model                       | Purpose & key fields                                         |
+|:----------------------------|:-------------------------------------------------------------|
+| `UploadReceiptImageRequest` | `expenseId`, `base64Image` (defaults to the receipts folder) |
+| `UploadAvatarRequest`       | `base64Image`                                                |
+| `UploadResponse`            | `success`, `message`, `imageUrl` (Cloudinary)                |
+
+### System, sync & pagination
+
+| Model                       | Purpose & key fields                                            |
+|:----------------------------|:----------------------------------------------------------------|
+| `PaginatedResponse<T>`      | `items`, `page`, `limit`, `totalItems`, `totalPages`, `hasMore` |
+| `ActivityLogDto`            | `entityType`, `entityId`, `action`, `changesSummary`            |
+| `ExternalApiRatesResponse`  | Raw `rates` map from the external currency provider             |
+| `CurrencyRatesSyncResponse` | `success`, `message`, `lastUpdatedAt`, current `rates` map      |
+
+## 9. API Reference
+
+Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
+
+### Users & authentication (`/users`)
+
+| Method   | Endpoint                  | Auth | Description                                                                                                                                  |
+|:---------|:--------------------------|:----:|:---------------------------------------------------------------------------------------------------------------------------------------------|
+| `POST`   | `/users/register`         |  🌐  | Registers a new user                                                                                                                         |
+| `POST`   | `/users/login`            |  🌐  | Authenticates and returns JWT + refresh token                                                                                                |
+| `POST`   | `/users/refresh`          |  🌐  | Issues a new JWT from a valid refresh token and device ID                                                                                    |
+| `POST`   | `/users/recover-password` |  🌐  | Generates and emails a 6-digit recovery PIN                                                                                                  |
+| `POST`   | `/users/verify-pin`       |  🌐  | Validates the recovery PIN                                                                                                                   |
+| `POST`   | `/users/reset-password`   |  🌐  | Sets a new password using the validated PIN                                                                                                  |
+| `DELETE` | `/users`                  |  🔒  | Soft-deletes the authenticated user (email taken from the JWT); see the 30-day grace period in [Business Logic](#10-business-logic-services) |
+
+### Groups (`/groups`)
+
+| Method   | Endpoint                               | Auth | Description                          |
+|:---------|:---------------------------------------|:----:|:-------------------------------------|
+| `POST`   | `/groups`                              |  🔒  | Creates a group with initial members |
+| `GET`    | `/groups`                              |  🔒  | Lists the groups the user belongs to |
+| `POST`   | `/groups/{groupId}/members`            |  🔒  | Adds members (registered or ghost)   |
+| `DELETE` | `/groups/{groupId}/members/{memberId}` |  🔒  | Removes a member                     |
+
+### Expenses (`/expenses`)
+
+| Method   | Endpoint                | Auth | Description                                                              |
+|:---------|:------------------------|:----:|:-------------------------------------------------------------------------|
+| `POST`   | `/expenses`             |  🔒  | Creates an expense with its splits                                       |
+| `GET`    | `/expenses/{groupId}`   |  🔒  | Paginated list. Query params: `page`, `limit`, `includeDeleted`, `since` |
+| `PUT`    | `/expenses/{expenseId}` |  🔒  | Updates an expense and replaces all its splits                           |
+| `DELETE` | `/expenses/{expenseId}` |  🔒  | Soft-deletes an expense and its splits                                   |
+
+### Settlements (`/settlements`)
+
+| Method   | Endpoint                      | Auth | Description                      |
+|:---------|:------------------------------|:----:|:---------------------------------|
+| `POST`   | `/settlements`                |  🔒  | Creates a settlement             |
+| `GET`    | `/settlements/{groupId}`      |  🔒  | Paginated list (`page`, `limit`) |
+| `PUT`    | `/settlements/{settlementId}` |  🔒  | Updates amount or method         |
+| `DELETE` | `/settlements/{settlementId}` |  🔒  | Soft-deletes a settlement        |
+
+### Media (`/media`)
+
+| Method | Endpoint                       | Auth | Description                                              |
+|:-------|:-------------------------------|:----:|:---------------------------------------------------------|
+| `POST` | `/media/upload`                |  🔒  | Uploads a base64 receipt image for an `expenseId`        |
+| `GET`  | `/media/receipt/{expenseId}`   |  🔒  | Redirects to the receipt image URL                       |
+| `POST` | `/media/avatar/upload`         |  🔒  | Uploads a base64 avatar (target user taken from the JWT) |
+| `GET`  | `/media/avatar/{targetUserId}` |  🔒  | Redirects to the user's avatar URL                       |
+
+### Activity logs & system
+
+| Method | Endpoint                   | Auth | Description                         |
+|:-------|:---------------------------|:----:|:------------------------------------|
+| `GET`  | `/activity-logs/{groupId}` |  🔒  | Paginated audit trail of a group    |
+| `GET`  | `/currencies/sync`         |  🌐  | Latest exchange rates mapped to USD |
+| `GET`  | `/health`                  |  🌐  | Health check, returns `200 OK`      |
+
+### Examples
+
+**Login**: `POST /users/login`
+
+```json
+{
+  "email": "user@example.com",
+  "password": "********",
+  "deviceId": "my-device-id"
+}
+```
+
+Response:
+
+```json
+{
+  "success": true,
+  "message": "Inicio de sesión correcto",
+  "userId": "<uuid>",
+  "token": "<jwt>",
+  "refreshToken": "<refresh-token>"
+}
+```
+
+The `message` is localized according to the `Accept-Language` header (`EN` / `ES`).
+
+**Exchange rates**: `GET /currencies/sync` (rates truncated)
+
+```json
+{
+  "success": true,
+  "message": null,
+  "lastUpdatedAt": 1793099859375,
+  "rates": {
+    "USD": 1.0,
+    "EUR": 0.893935,
+    "GBP": 0.749228,
+    "JPY": 157.437384
+  }
+}
+```
+
+`lastUpdatedAt` is a Unix timestamp in milliseconds and every rate is expressed against USD.
+
+**Create group**: `POST /groups`. The client generates every `id`.
+
+```json
+{
+  "id": "<group-uuid>",
+  "name": "Trip to Rome",
+  "currency": "EUR",
+  "createdAt": 1793099859375,
+  "initialMembers": [
+    { "userId": "<registered-user-uuid>", "name": "Alice" },
+    { "userId": null, "name": "Bob (ghost user)" }
+  ]
+}
+```
+
+**Create expense**: `POST /expenses`
+
+```json
+{
+  "id": "<expense-uuid>",
+  "groupId": "<group-uuid>",
+  "paidById": "<group-member-uuid>",
+  "description": "Dinner",
+  "amount": 60.0,
+  "category": "FOOD",
+  "receiptUrl": null,
+  "createdAt": 1793099859375,
+  "splits": [
+    { "id": "<split-uuid>", "owedById": "<group-member-uuid>", "amount": 30.0, "percentage": 50.0 },
+    { "id": "<split-uuid>", "owedById": "<group-member-uuid>", "amount": 30.0, "percentage": 50.0 }
+  ]
+}
+```
+
+`paidById` and `owedById` are **group member IDs** (`GroupMembersTable.id`), not user IDs. `category` values shown here are illustrative.
+
+**Incremental sync**: `GET /expenses/{groupId}?page=1&limit=50&since=1793099859375&includeDeleted=true`
+
+Returns a `PaginatedResponse<ExpenseDto>` with `items`, `page`, `limit`, `totalItems`, `totalPages` and `hasMore`. With `includeDeleted=true`, soft-deleted expenses are included (with `deletedAt` set) so the client can remove them locally.
+
+## 10. Business Logic (Services)
+
+Services orchestrate database transactions (wrapped in `dbQuery` blocks), enforce security policies and emit audit entries. Sensitive actions call `SecurityUtils.ensureUserIsGroupMember` first.
+
+| Service              | Responsibilities                                                                                                                                                                                                                                                                                                                                                                                                 |
+|:---------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `UserService`        | Passwords hashed with **BCrypt** (unique salt); JWT refresh token rotation and validation; 3-step password recovery (generate numeric PIN, validate PIN, reset password); **soft delete** of accounts (`isActive = false` + `deletedAt`) with a 30-day grace period; at login, a deactivated account must reset its password to be reactivated, and one past the grace period is reported as permanently deleted |
+| `EmailService`       | Sends transactional emails (e.g. recovery PINs) with `javax.mail` over SMTP with TLS                                                                                                                                                                                                                                                                                                                             |
+| `GroupService`       | Creates groups and manages memberships; supports ghost users (`null` userId); prevents adding the same registered user twice to a group                                                                                                                                                                                                                                                                          |
+| `ExpenseService`     | Aborts on duplicate expense/split IDs (`DuplicateEntityException`); pagination with SQL `LIMIT`/`OFFSET`; `includeDeleted` and `since` for sync; updates replace the old splits atomically in one transaction                                                                                                                                                                                                    |
+| `SettlementService`  | Debt repayments with the same pagination and soft-delete mechanics as expenses                                                                                                                                                                                                                                                                                                                                   |
+| `MediaService`       | Cloudinary integration; uses the entity UUID as `public_id` (so re-uploading overwrites the image); returns secure HTTPS URLs                                                                                                                                                                                                                                                                                    |
+| `ActivityLogService` | Returns the paginated audit trail; entries are written via `AuditUtils`                                                                                                                                                                                                                                                                                                                                          |
+
+## 11. Background Jobs
+
+### `CurrencyWorker`
+
+Keeps the exchange rate table up to date so expenses can be converted across currencies.
+
+- **Scheduler:** `SingleThreadScheduledExecutor`
+- **Frequency:** every **24 hours**
+- **Steps:**
+  1. Calls the external exchange rate API (`Constants.ExternalApis.EXCHANGE_RATES_URL`) with Java's native `HttpClient`.
+  2. Parses the JSON with `kotlinx.serialization`.
+  3. Wipes the old rows from `ExchangeRatesTable`.
+  4. `batchInsert`s the fresh rates (against USD).
+- Can be disabled with `workers.enabled = false`.
+
+## 12. Utilities, Security & Localization
+
+| Component                     | Description                                                                                                                     |
+|:------------------------------|:--------------------------------------------------------------------------------------------------------------------------------|
+| `TokenManager`                | Generates 15-minute JWT access tokens (`HMAC256`) and cryptographically secure random 32-byte Base64 refresh tokens             |
+| `SecurityUtils`               | `ensureUserIsGroupMember` verifies active group membership                                                                      |
+| `AuditUtils`                  | Inserts audit records into `ActivityLogsTable` on create, update, delete and membership changes                                 |
+| `AppLogger`                   | Global logger wrapping SLF4J under the tag `DivishareBackend`                                                                   |
+| `Localization` & messages     | Resolves the `Accept-Language` header (`EN` / `ES`) and serves strings from `messages_en.properties` / `messages_es.properties` |
+| `AuthUtils` / call extensions | `getAuthenticatedUserIdOrRespond`, `getUuidPathParameterOrRespond`, `getPaginationParams` on Ktor's `ApplicationCall`           |
+| `Exceptions`                  | Custom exceptions such as `DuplicateEntityException`, mapped by `StatusPages`                                                   |
+
+## 13. Testing
+
+Integration tests start a real Ktor server and a real PostgreSQL database, so endpoints are exercised the same way the mobile app calls them. **Docker must be running** (Testcontainers).
+
+```bash
+./gradlew test
+```
+
+### Tooling
+
+- **Ktor Test Host:** `testApplication` runs the routing layer in memory, without binding a network port.
+- **Testcontainers:** real `postgres:16-alpine` database.
+- **Assertions:** `kotlin.test` (JUnit 5).
+- **HTTP client:** Ktor `HttpClient` with JSON content negotiation, emulating the mobile app.
+
+### Isolation
+
+1. **`TestDb` singleton:** starts the PostgreSQL container once per test run.
+2. **Fast cleanup:** before each test, `TRUNCATE TABLE ... RESTART IDENTITY CASCADE` runs across all public tables.
+3. **`runTestApp` wrapper (`TestApp.kt`):** injects the Testcontainers JDBC URL into the Ktor `ApplicationConfig` (bypassing `application.yaml`) and checks that tests never run against a production/local database.
+
+### Fixtures & scenarios
+
+Test helpers live in `src/test/kotlin/support`: `AuthHelper`, `Fixtures`, `Json`, `Request`, `Scenarios`, `TestApp` and `TestDb`.
+
+- **`Fixtures`:** centralized builders for JSON request payloads; generates UUIDs client-side to mimic offline-first behavior.
+- **`newWorld()`:** creates a full test context (`World`) with an `owner` (group creator), a `member` (invited), an `outsider` (registered, not in the group) and a `groupId`.
+
+### Coverage areas
+
+**Access control**
+- An `outsider` gets a `4xx` and cannot read, create, update or delete anything in a group they don't belong to.
+- A member removed by the owner immediately loses access to `/expenses`, `/settlements` and `/activity-logs`.
+
+**JWT & auth flows**
+- Tampered JWT signatures are rejected with `401`.
+- Refresh tokens are single-use; reusing one returns `401`.
+- Logging in on a second device issues a separate refresh token without invalidating the first device's session.
+
+**Offline-first sync & pagination**
+- `includeDeleted`: soft-deleted expenses disappear from default lists but are returned with `?includeDeleted=true`.
+- `since`: only records modified after the given timestamp are returned.
+- Invalid pagination values (`?page=-1`, `?limit=1000000`, `?page=abc`) never cause a `500`; the server falls back to safe limits.
+
+**Data integrity**
+- Inserting the same member twice neither crashes the server nor duplicates records.
+- Ghost members (no `userId`) can be created and manipulated.
+- Replacing an expense's splits soft-deletes the old ones.
+
+## 14. License
+
+Released under the [MIT License](LICENSE). You are free to use, copy, modify and distribute this code, as long as the copyright notice and license text are kept (that is, the original author is credited).
+
+This project was created for research and learning purposes and as a portfolio piece.
