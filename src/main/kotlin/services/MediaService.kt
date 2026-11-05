@@ -2,6 +2,7 @@ package com.jrb.services
 
 import com.cloudinary.Cloudinary
 import com.cloudinary.utils.ObjectUtils
+import com.jrb.utils.AppConfig
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import kotlinx.coroutines.Dispatchers
@@ -13,9 +14,9 @@ class MediaService {
 
     private val cloudinary = Cloudinary(
         ObjectUtils.asMap(
-            "cloud_name", Constants.CloudinaryConfig.CLOUD_NAME,
-            "api_key", Constants.CloudinaryConfig.API_KEY,
-            "api_secret", Constants.CloudinaryConfig.API_SECRET
+            "cloud_name", AppConfig.cloudinaryCloudName,
+            "api_key", AppConfig.cloudinaryApiKey,
+            "api_secret", AppConfig.cloudinaryApiSecret
         )
     )
 

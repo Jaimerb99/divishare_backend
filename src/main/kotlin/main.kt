@@ -23,7 +23,6 @@ fun Application.module() {
         CurrencyWorker.start()
     }
 
-
     // Load the rest of the conf ktor generated
     configureSerialization()
     configureSecurity()

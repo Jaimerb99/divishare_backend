@@ -9,6 +9,7 @@ import com.jrb.db.GroupsTable
 import com.jrb.db.RefreshTokensTable
 import com.jrb.db.SettlementsTable
 import com.jrb.db.UsersTable
+import com.jrb.utils.AppConfig
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.ktor.server.config.ApplicationConfig
@@ -27,10 +28,11 @@ object DatabaseFactory {
     // (errors like "Database ... does not have any transaction manager").
     @Synchronized
     fun init(appConfig: ApplicationConfig) {
+        // Ktor config takes priority (tests inject their own URL), then environment variables / defaults
         fun setting(key: String, default: String) =
             appConfig.propertyOrNull(key)?.getString() ?: default
 
-        val url = setting("database.url", "jdbc:postgresql://localhost:5432/divishare")
+        val url = setting("database.url", AppConfig.dbUrl)
 
         // Already connected to this database in this JVM (every test after the first one)
         if (connectedUrl == url) return
@@ -42,8 +44,8 @@ object DatabaseFactory {
         val config = HikariConfig().apply {
             jdbcUrl = url
             driverClassName = "org.postgresql.Driver"
-            username = setting("database.user", "admin")
-            password = setting("database.password", "admin")
+            username = setting("database.user", AppConfig.dbUser)
+            password = setting("database.password", AppConfig.dbPassword)
             maximumPoolSize = 3
             isAutoCommit = false
             transactionIsolation = "TRANSACTION_REPEATABLE_READ"

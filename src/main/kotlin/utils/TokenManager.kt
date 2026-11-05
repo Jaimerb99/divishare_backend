@@ -11,12 +11,12 @@ object TokenManager {
     // Generates a short-lived JWT token (Access Token)
     fun generateToken(email: String, userId: String): String {
         return JWT.create()
-            .withAudience(Constants.Security.JWT_AUDIENCE)
-            .withIssuer(Constants.Security.JWT_ISSUER)
+            .withAudience(AppConfig.jwtAudience)
+            .withIssuer(AppConfig.jwtIssuer)
             .withClaim(Constants.Security.CLAIM_EMAIL, email)
             .withClaim(Constants.Security.CLAIM_USER_ID, userId)
             .withExpiresAt(Date(System.currentTimeMillis() + Constants.Security.JWT_EXPIRATION_MS))
-            .sign(Algorithm.HMAC256(Constants.Security.JWT_SECRET))
+            .sign(Algorithm.HMAC256(AppConfig.jwtSecret))
     }
 
     // Generates a long-lived secure random string (Refresh Token)

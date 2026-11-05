@@ -3,6 +3,7 @@ package com.jrb.plugins
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import com.jrb.models.GenericResponse
+import com.jrb.utils.AppConfig
 import com.jrb.utils.Constants
 import com.jrb.utils.Messages
 import com.jrb.utils.getLanguage
@@ -18,19 +19,19 @@ fun Application.configureSecurity() {
         jwt(Constants.Security.AUTH_JWT_NAME) {
 
             // Replace default generated literals with our Constants
-            realm = Constants.Security.JWT_AUDIENCE
+            realm = AppConfig.jwtAudience
 
             verifier(
                 JWT
-                    .require(Algorithm.HMAC256(Constants.Security.JWT_SECRET))
-                    .withAudience(Constants.Security.JWT_AUDIENCE)
-                    .withIssuer(Constants.Security.JWT_ISSUER)
+                    .require(Algorithm.HMAC256(AppConfig.jwtSecret))
+                    .withAudience(AppConfig.jwtAudience)
+                    .withIssuer(AppConfig.jwtIssuer)
                     .build()
             )
 
             // Keep original audience validation but also ensure the email claim exists and is not empty
             validate { credential ->
-                if (credential.payload.audience.contains(Constants.Security.JWT_AUDIENCE) &&
+                if (credential.payload.audience.contains(AppConfig.jwtAudience) &&
                     credential.payload.getClaim(Constants.Security.CLAIM_EMAIL).asString().isNotEmpty()
                 ) {
                     JWTPrincipal(credential.payload)

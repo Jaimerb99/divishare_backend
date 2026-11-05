@@ -48,3 +48,21 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
 }
+
+// Load variables from .env (if present) so they are available in run and test
+val dotenv: Map<String, String> = file(".env").takeIf { it.exists() }
+    ?.readLines()
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() && !it.startsWith("#") && "=" in it }
+    ?.associate { it.substringBefore("=").trim() to it.substringAfter("=").trim() }
+    ?: emptyMap()
+
+tasks.withType<JavaExec>().configureEach {
+    environment(dotenv)
+}
+
+tasks.test {
+    // Tests never call Cloudinary, but the SDK needs a cloud name to build URLs
+    environment("CLOUDINARY_CLOUD_NAME", dotenv["CLOUDINARY_CLOUD_NAME"] ?: "test-cloud")
+    environment(dotenv.filterKeys { it != "CLOUDINARY_CLOUD_NAME" })
+}

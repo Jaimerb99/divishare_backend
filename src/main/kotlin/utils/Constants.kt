@@ -63,9 +63,6 @@ object Constants {
     }
 
     object Security {
-        const val JWT_SECRET = "divishare-super-secret-key-2026"
-        const val JWT_ISSUER = "http://localhost:8080/"
-        const val JWT_AUDIENCE = "divishare-users"
         const val JWT_EXPIRATION_MS = 900_000L // 15 minutes
         const val AUTH_JWT_NAME = "auth-jwt"
         const val CLAIM_EMAIL = "email"
@@ -171,12 +168,6 @@ object Constants {
         const val SMTP_STARTTLS_KEY = "mail.smtp.starttls.enable"
         const val TRUE_VALUE = "true"
 
-        // IMPORTANT: In production, these values MUST come from environment variables, never hardcoded.
-        // Use your real email and an "App Password" if you are using Gmail with 2-Step Verification.
-        const val HOST = "smtp.gmail.com"
-        const val PORT = "587"
-        const val SENDER = "divishareapp@gmail.com"
-        const val PASSWORD = "sehuziombgoaamjj" // Fixme Only for develop -----------
     }
 
     object ExternalApis {
@@ -201,10 +192,6 @@ object Constants {
     }
 
     object CloudinaryConfig {
-        const val CLOUD_NAME = "upkuolg4"
-        const val API_KEY = "513385112335541"
-        const val API_SECRET = "K73HqX5FaJ0eVFz0S5ZKkpkkly4"
-
         const val FOLDER_RECEIPTS = "receipts"
         const val FOLDER_AVATARS = "avatars"
     }

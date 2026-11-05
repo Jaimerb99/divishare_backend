@@ -204,7 +204,7 @@ class SettlementRoutesTest {
         )
 
         assertEquals(HttpStatusCode.OK, res.status)
-        assertTrue(res.bodyAsText().contains("77"))
+        assertTrue(res.bodyAsText().contains("\"amount\":77.0"))
     }
 
     @Test
@@ -248,7 +248,7 @@ class SettlementRoutesTest {
         )
 
         assertRejected(res.status)
-        assertFalse(list(w.owner, w.groupId).bodyAsText().contains("999"))
+        assertFalse(list(w.owner, w.groupId).bodyAsText().contains("\"amount\":999.0"))
     }
 
     @Test

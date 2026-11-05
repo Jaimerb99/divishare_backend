@@ -77,7 +77,19 @@ docker run --name divishare-db \
 
 Next time, just run `docker start divishare-db`.
 
-### 2. Run the server
+### 2. Configure environment variables
+
+Settings and secrets are read from environment variables (`utils/AppConfig.kt`), never from the source code. For local development:
+
+```bash
+cp .env.example .env
+```
+
+Then fill in your own values in `.env`. Gradle loads this file automatically for `./gradlew run` and `./gradlew test`. The file is ignored by Git, so your credentials are never committed.
+
+The database and the JWT secret have development defaults, so they are optional locally. Email and Cloudinary have no defaults: without them, password recovery and image uploads will fail, but the rest of the API works.
+
+### 3. Run the server
 
 ```bash
 ./gradlew run
@@ -135,25 +147,26 @@ database:
 |:------------------|:------------------------------------------------------------------------|
 | `workers.enabled` | Set to `false` to skip starting the `CurrencyWorker` (useful in tests). |
 
-### Constants (`utils/Constants.kt`)
+### Environment variables
 
-The remaining settings are currently defined as compile-time constants:
+| Variable                | Required      | Default                                      | Description                                                            |
+|:------------------------|:--------------|:---------------------------------------------|:-----------------------------------------------------------------------|
+| `DB_URL`                | No            | `jdbc:postgresql://localhost:5432/divishare` | JDBC connection URL                                                    |
+| `DB_USER`               | No            | `admin`                                      | Database user                                                          |
+| `DB_PASSWORD`           | In production | `admin`                                      | Database password                                                      |
+| `JWT_SECRET`            | In production | development-only value                       | HMAC256 signing secret (`openssl rand -base64 48`)                     |
+| `JWT_ISSUER`            | No            | `http://localhost:8080/`                     | JWT issuer                                                             |
+| `JWT_AUDIENCE`          | No            | `divishare-users`                            | JWT audience                                                           |
+| `MAIL_HOST`             | No            | `smtp.gmail.com`                             | SMTP host                                                              |
+| `MAIL_PORT`             | No            | `587`                                        | SMTP port (STARTTLS)                                                   |
+| `MAIL_SENDER`           | For recovery  | -                                            | SMTP account used to send emails                                       |
+| `MAIL_PASSWORD`         | For recovery  | -                                            | SMTP password (Gmail: use an App Password)                             |
+| `CLOUDINARY_CLOUD_NAME` | For uploads   | -                                            | Cloudinary cloud name                                                  |
+| `CLOUDINARY_API_KEY`    | For uploads   | -                                            | Cloudinary API key                                                     |
+| `CLOUDINARY_API_SECRET` | For uploads   | -                                            | Cloudinary API secret                                                  |
+| `APP_ENV`               | No            | -                                            | Set to `production` to abort startup when a required secret is missing |
 
-| Area              | Constant              | Value / meaning                                                                                |
-|:------------------|:----------------------|:-----------------------------------------------------------------------------------------------|
-| JWT               | `JWT_ISSUER`          | `http://localhost:8080/`                                                                       |
-| JWT               | `JWT_AUDIENCE`        | `divishare-users`                                                                              |
-| JWT               | `JWT_EXPIRATION_MS`   | `900_000` (15 minutes)                                                                         |
-| JWT               | `JWT_SECRET`          | HMAC256 signing secret (hardcoded development value)                                           |
-| Password recovery | `PIN_MIN` / `PIN_MAX` | `100000` / `999999` (6-digit PIN)                                                              |
-| Auth              | `PROVIDER_LOCAL`      | `LOCAL` (provider of email/password accounts)                                                  |
-| Account deletion  | `GRACE_PERIOD_DAYS`   | `30`                                                                                           |
-| Email             | SMTP                  | Gmail (`smtp.gmail.com:587`, STARTTLS), sender credentials hardcoded for development           |
-| Images            | Cloudinary            | Cloud name, API key and API secret hardcoded for development; folders `receipts` and `avatars` |
-| Currency          | `EXCHANGE_RATES_URL`  | `https://open.er-api.com/v6/latest/USD`                                                        |
-| Localization      | Languages             | Default `en`, plus `es` (bundle `messages`)                                                    |
-
-> **Warning:** the JWT secret, SMTP credentials and Cloudinary credentials are currently hardcoded in `Constants.kt` for development. Before deploying or publishing the repository, move them to environment variables (or a secrets manager) and rotate the existing values.
+The remaining non-secret settings are compile-time constants in `utils/Constants.kt` (token lifetime, PIN range, grace period, localization, Cloudinary folders).
 
 ## 5. Project Structure
 
@@ -163,6 +176,7 @@ Sources live under `src/main/kotlin` (base package `com.jrb`).
 divishare_backend
 ├── build.gradle.kts
 ├── settings.gradle.kts
+├── .env.example                     # template for local environment variables
 ├── gradle/libs.versions.toml        # version catalog
 ├── gradle.properties
 ├── gradlew / gradlew.bat
@@ -186,7 +200,7 @@ divishare_backend
 │   │   │   │                        #   ActivityLog and Currency routes
 │   │   │   ├── services             # User, Email, Group, Expense, Settlement,
 │   │   │   │                        #   Media and ActivityLog services
-│   │   │   ├── utils                # AppLogger, AuditUtils, AuthUtils.kt, Constants,
+│   │   │   ├── utils                # AppConfig, AppLogger, AuditUtils, AuthUtils.kt, Constants,
 │   │   │   │                        #   Exceptions.kt, Localization.kt, SecurityUtils,
 │   │   │   │                        #   TokenManager
 │   │   │   └── workers              # CurrencyWorker
@@ -716,15 +730,16 @@ Keeps the exchange rate table up to date so expenses can be converted across cur
 
 ## 12. Utilities, Security & Localization
 
-| Component                     | Description                                                                                                                     |
-|:------------------------------|:--------------------------------------------------------------------------------------------------------------------------------|
-| `TokenManager`                | Generates 15-minute JWT access tokens (`HMAC256`) and cryptographically secure random 32-byte Base64 refresh tokens             |
-| `SecurityUtils`               | `ensureUserIsGroupMember` verifies active group membership                                                                      |
-| `AuditUtils`                  | Inserts audit records into `ActivityLogsTable` on create, update, delete and membership changes                                 |
-| `AppLogger`                   | Global logger wrapping SLF4J under the tag `DivishareBackend`                                                                   |
-| `Localization` & messages     | Resolves the `Accept-Language` header (`EN` / `ES`) and serves strings from `messages_en.properties` / `messages_es.properties` |
-| `AuthUtils` / call extensions | `getAuthenticatedUserIdOrRespond`, `getUuidPathParameterOrRespond`, `getPaginationParams` on Ktor's `ApplicationCall`           |
-| `Exceptions`                  | Custom exceptions such as `DuplicateEntityException`, mapped by `StatusPages`                                                   |
+| Component                     | Description                                                                                                                       |
+|:------------------------------|:----------------------------------------------------------------------------------------------------------------------------------|
+| `AppConfig`                   | Reads settings and secrets (database, JWT, SMTP, Cloudinary) from environment variables, with development defaults for local runs |
+| `TokenManager`                | Generates 15-minute JWT access tokens (`HMAC256`) and cryptographically secure random 32-byte Base64 refresh tokens               |
+| `SecurityUtils`               | `ensureUserIsGroupMember` verifies active group membership                                                                        |
+| `AuditUtils`                  | Inserts audit records into `ActivityLogsTable` on create, update, delete and membership changes                                   |
+| `AppLogger`                   | Global logger wrapping SLF4J under the tag `DivishareBackend`                                                                     |
+| `Localization` & messages     | Resolves the `Accept-Language` header (`EN` / `ES`) and serves strings from `messages_en.properties` / `messages_es.properties`   |
+| `AuthUtils` / call extensions | `getAuthenticatedUserIdOrRespond`, `getUuidPathParameterOrRespond`, `getPaginationParams` on Ktor's `ApplicationCall`             |
+| `Exceptions`                  | Custom exceptions such as `DuplicateEntityException`, mapped by `StatusPages`                                                     |
 
 ## 13. Testing
 

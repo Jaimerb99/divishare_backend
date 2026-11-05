@@ -1,5 +1,6 @@
 package com.jrb.services
 
+import com.jrb.utils.AppConfig
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import kotlinx.coroutines.Dispatchers
@@ -23,18 +24,18 @@ class EmailService {
                 val props = Properties().apply {
                     put(Constants.Email.SMTP_AUTH_KEY, Constants.Email.TRUE_VALUE)
                     put(Constants.Email.SMTP_STARTTLS_KEY, Constants.Email.TRUE_VALUE)
-                    put(Constants.Email.SMTP_HOST_KEY, Constants.Email.HOST)
-                    put(Constants.Email.SMTP_PORT_KEY, Constants.Email.PORT)
+                    put(Constants.Email.SMTP_HOST_KEY, AppConfig.mailHost)
+                    put(Constants.Email.SMTP_PORT_KEY, AppConfig.mailPort)
                 }
 
                 val session = Session.getInstance(props, object : Authenticator() {
                     override fun getPasswordAuthentication(): PasswordAuthentication {
-                        return PasswordAuthentication(Constants.Email.SENDER, Constants.Email.PASSWORD)
+                        return PasswordAuthentication(AppConfig.mailSender, AppConfig.mailPassword)
                     }
                 })
 
                 val message = MimeMessage(session).apply {
-                    setFrom(InternetAddress(Constants.Email.SENDER))
+                    setFrom(InternetAddress(AppConfig.mailSender))
                     setRecipients(Message.RecipientType.TO, InternetAddress.parse(toEmail))
                     this.subject = subject
                     setText(body)
