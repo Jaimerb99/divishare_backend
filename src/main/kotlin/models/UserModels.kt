@@ -1,5 +1,6 @@
 package com.jrb.models
 
+import com.jrb.utils.CredentialPolicy
 import kotlinx.serialization.Serializable
 
 // What client sends
@@ -8,6 +9,14 @@ data class RegisterRequest(
     val email: String,
     val name: String,
     val password: String
+)
+
+// Public profile of the authenticated user
+@Serializable
+data class UserDto(
+    val id: String,
+    val email: String,
+    val name: String
 )
 
 // Server response
@@ -36,6 +45,11 @@ data class AuthResponse(
 )
 
 // Request sent by the client to get a new JWT
+@Serializable
+data class LogoutRequest(
+    val deviceId: String
+)
+
 @Serializable
 data class RefreshTokenRequest(
     val email: String,
@@ -68,3 +82,11 @@ sealed class LoginResult {
     object PermanentlyDeleted : LoginResult()
     object WrongAuthProvider : LoginResult()
 }
+
+// Emails are compared in lower case, so every request that carries one is normalized on arrival
+fun RegisterRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email), name = name.trim())
+fun LoginRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email))
+fun RefreshTokenRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email))
+fun RecoverPasswordRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email))
+fun VerifyPinRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email))
+fun ResetPasswordRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email))

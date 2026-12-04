@@ -17,7 +17,6 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.ApplicationTestBuilder
 import java.util.UUID
-import kotlin.test.Ignore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -61,7 +60,6 @@ class GroupRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: a blank group name should return 400")
     fun `create group with a blank name returns 400`() = runTestApp {
         val owner = newUser("owner")
         assertEquals(HttpStatusCode.BadRequest, api(HttpMethod.Post, "/groups", owner, Fixtures.createGroupBody("   ", owner.userId)).status)
@@ -214,7 +212,6 @@ class GroupRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: a failed authorization should be 403, not 500")
     fun `an outsider adding members gets 403`() = runTestApp {
         val w = newWorld()
         val res = api(HttpMethod.Post, "/groups/${w.groupId}/members", w.outsider, Fixtures.addMembersBody(listOf(w.outsider.userId)))
@@ -279,7 +276,6 @@ class GroupRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: removing a non member should be 404, not 500")
     fun `removing someone who is not a member returns 404`() = runTestApp {
         val w = newWorld()
         val res = api(HttpMethod.Delete, "/groups/${w.groupId}/members/${w.outsiderRef}", w.owner)

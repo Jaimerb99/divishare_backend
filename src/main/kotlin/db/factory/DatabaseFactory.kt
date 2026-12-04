@@ -1,15 +1,18 @@
 package com.jrb.db.factory
 
 import com.jrb.db.ActivityLogsTable
+import com.jrb.db.DEFAULT_GROUP_ICON
 import com.jrb.db.ExchangeRatesTable
 import com.jrb.db.ExpenseSplitsTable
 import com.jrb.db.ExpensesTable
+import com.jrb.db.GROUP_ICON_MAX_LENGTH
 import com.jrb.db.GroupMembersTable
 import com.jrb.db.GroupsTable
 import com.jrb.db.RefreshTokensTable
 import com.jrb.db.SettlementsTable
 import com.jrb.db.UsersTable
 import com.jrb.utils.AppConfig
+import com.jrb.utils.TokenManager
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.ktor.server.config.ApplicationConfig
@@ -69,6 +72,25 @@ object DatabaseFactory {
                 SettlementsTable,
                 ActivityLogsTable,
             )
+
+            // SchemaUtils.create never alters existing tables, so columns added after the first release go here
+            exec(
+                "ALTER TABLE groups ADD COLUMN IF NOT EXISTS icon " +
+                        "VARCHAR($GROUP_ICON_MAX_LENGTH) NOT NULL DEFAULT '$DEFAULT_GROUP_ICON'"
+            )
+            exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_pin_expires_at BIGINT")
+            exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_pin_attempts INTEGER NOT NULL DEFAULT 0")
+            // Emails are stored in lower case. Sessions of the accounts that change are dropped (refresh_tokens
+            // references users.email); an address that would collide with an existing one is left untouched.
+            exec("DELETE FROM refresh_tokens WHERE email <> lower(email)")
+            exec(
+                "UPDATE users SET email = lower(email) WHERE email <> lower(email) " +
+                        "AND NOT EXISTS (SELECT 1 FROM users other WHERE other.email = lower(users.email))"
+            )
+            exec("ALTER TABLE group_members ADD COLUMN IF NOT EXISTS account_deleted BOOLEAN NOT NULL DEFAULT FALSE")
+            // Rows created before the expiry existed get a full period from now, so nobody is logged out
+            exec("ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0")
+            exec("UPDATE refresh_tokens SET expires_at = ${TokenManager.refreshTokenExpiresAt()} WHERE expires_at = 0")
         }
 
         connectedUrl = url

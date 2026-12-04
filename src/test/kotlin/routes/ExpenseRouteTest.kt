@@ -19,7 +19,6 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.ApplicationTestBuilder
 import java.util.UUID
-import kotlin.test.Ignore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -117,7 +116,6 @@ class ExpenseRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: amounts must be greater than zero")
     fun `create expense with a zero or negative amount returns 400`() = runTestApp {
         val w = newWorld()
         for (amount in listOf(0.0, -5.0)) {
@@ -130,7 +128,6 @@ class ExpenseRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: the splits must add up to the total amount")
     fun `create expense whose splits do not add up to the total returns 400`() = runTestApp {
         val w = newWorld()
         val res = api(
@@ -141,7 +138,6 @@ class ExpenseRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: payer and split users must belong to the group")
     fun `create expense with a payer or a split user outside the group returns 400`() = runTestApp {
         val w = newWorld()
         val paidByOutsider = api(
@@ -208,7 +204,6 @@ class ExpenseRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: a failed authorization should be 403, not 500")
     fun `an outsider listing expenses gets 403`() = runTestApp {
         val w = newWorld()
         assertEquals(HttpStatusCode.Forbidden, list(w.outsider, w.groupId).status)
@@ -439,7 +434,7 @@ class ExpenseRoutesTest {
 
         val res = api(HttpMethod.Delete, "/expenses/$expenseId", w.outsider)
 
-        assertEquals(HttpStatusCode.NotFound, res.status)
+        assertEquals(HttpStatusCode.Forbidden, res.status)
         assertEquals(1, count(w.owner, w.groupId))
     }
 }

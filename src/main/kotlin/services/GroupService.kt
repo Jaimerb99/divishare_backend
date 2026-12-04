@@ -1,5 +1,9 @@
 package com.jrb.services
 
+import com.jrb.utils.rethrowIfExpected
+import com.jrb.utils.rejectNotFound
+import com.jrb.utils.RequestValidation.toUuidOrReject
+import com.jrb.utils.RequestValidation
 import com.jrb.db.GroupMembersTable
 import com.jrb.db.GroupsTable
 import com.jrb.db.UsersTable
@@ -9,12 +13,14 @@ import com.jrb.models.CreateGroupRequest
 import com.jrb.models.CreateMemberRequest
 import com.jrb.models.GroupDto
 import com.jrb.models.GroupMemberDto
+import com.jrb.models.UpdateGroupRequest
 import com.jrb.utils.AppLogger
 import com.jrb.utils.AuditUtils
 import com.jrb.utils.Constants
 import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.SecurityUtils
+import org.jetbrains.exposed.sql.ResultRow
 import org.jetbrains.exposed.sql.and
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.select
@@ -29,9 +35,8 @@ class GroupService {
         return try {
             dbQuery {
                 val now = System.currentTimeMillis()
-                val newGroupId = UUID.fromString(request.id)
-
-                //SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, newGroupId, tag)
+                RequestValidation.requireValidGroup(request.name, request.icon)
+                val newGroupId = request.id.toUuidOrReject()
 
                 // Verify if group ID already exists
                 val exists = GroupsTable.select { GroupsTable.id eq newGroupId }.count() > 0
@@ -43,12 +48,24 @@ class GroupService {
                     it[id] = newGroupId
                     it[name] = request.name
                     it[currency] = request.currency
+                    it[icon] = request.icon
                     it[createdById] = authenticatedUserId
                     it[createdAt] = request.createdAt
                     it[updatedAt] = now
                 }
 
-                val memberDtos = request.initialMembers.map { memberReq ->
+                val creatorName = UsersTable
+                    .select { UsersTable.id eq authenticatedUserId }
+                    .single()[UsersTable.name]
+                val creator = CreateMemberRequest(userId = authenticatedUserId.toString(), name = creatorName)
+                val otherMembers = request.initialMembers.filterNot { it.userId == creator.userId }
+
+                val registeredUserIds = otherMembers.mapNotNull { it.userId }
+                if (registeredUserIds.size != registeredUserIds.distinct().size) {
+                    throw DuplicateEntityException(DuplicateErrorCode.USER_ALREADY_IN_GROUP)
+                }
+
+                val memberDtos = (listOf(creator) + otherMembers).map { memberReq ->
                     insertMemberAndGetDto(newGroupId, memberReq, now)
                 }
 
@@ -67,15 +84,15 @@ class GroupService {
                     id = request.id,
                     name = request.name,
                     currency = request.currency,
+                    icon = request.icon,
                     createdById = authenticatedUserId.toString(),
                     createdAt = request.createdAt,
                     updatedAt = now,
                     members = memberDtos
                 )
             }
-        } catch (e: DuplicateEntityException) {
-            throw e
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.GROUP_CREATE_ERROR.format(request.id), e)
             null
         }
@@ -124,33 +141,56 @@ class GroupService {
                 val membersByGroup = allMembersRows.groupBy { it[GroupMembersTable.groupId] }
 
                 groupsRows.map { groupRow ->
-                    val groupId = groupRow[GroupsTable.id]
-
-                    val members = membersByGroup[groupId]?.map { memberRow ->
-                        GroupMemberDto(
-                            id = memberRow[GroupMembersTable.id].toString(),
-                            groupId = groupId.toString(),
-                            userId = memberRow[GroupMembersTable.userId]?.toString(),
-                            name = memberRow[GroupMembersTable.name],
-                            updatedAt = memberRow[GroupMembersTable.updatedAt],
-                            deletedAt = memberRow[GroupMembersTable.deletedAt]
-                        )
-                    } ?: emptyList()
-
-                    GroupDto(
-                        id = groupId.toString(),
-                        name = groupRow[GroupsTable.name],
-                        currency = groupRow[GroupsTable.currency],
-                        createdById = groupRow[GroupsTable.createdById].toString(),
-                        createdAt = groupRow[GroupsTable.createdAt],
-                        updatedAt = groupRow[GroupsTable.updatedAt],
-                        deletedAt = groupRow[GroupsTable.deletedAt],
-                        members = members
-                    )
+                    val members = membersByGroup[groupRow[GroupsTable.id]].orEmpty().map { it.toMemberDto() }
+                    groupRow.toGroupDto(members)
                 }
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.GROUP_FETCH_ERROR.format(authenticatedUserId), e)
+            null
+        }
+    }
+
+    suspend fun updateGroup(authenticatedUserId: UUID, targetGroupId: UUID, request: UpdateGroupRequest): GroupDto? {
+        return try {
+            dbQuery {
+                SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+                RequestValidation.requireValidGroup(request.name, request.icon)
+                val now = System.currentTimeMillis()
+
+                val updatedRows = GroupsTable.update({
+                    (GroupsTable.id eq targetGroupId) and GroupsTable.deletedAt.isNull()
+                }) {
+                    it[name] = request.name
+                    it[icon] = request.icon
+                    it[updatedAt] = now
+                }
+
+                if (updatedRows == 0) {
+                    rejectNotFound(Constants.Messages.GROUP_NOT_FOUND)
+                }
+
+                AuditUtils.logAction(
+                    groupId = targetGroupId,
+                    userId = authenticatedUserId,
+                    entityType = Constants.Audit.ENTITY_GROUP,
+                    entityId = targetGroupId,
+                    action = Constants.Audit.ACTION_UPDATE,
+                    timestamp = now
+                )
+
+                AppLogger.info(tag, Constants.Logging.LogMessages.GROUP_UPDATE_SUCCESS.format(targetGroupId))
+
+                val members = GroupMembersTable
+                    .select { (GroupMembersTable.groupId eq targetGroupId) and GroupMembersTable.deletedAt.isNull() }
+                    .map { it.toMemberDto() }
+
+                GroupsTable.select { GroupsTable.id eq targetGroupId }.single().toGroupDto(members)
+            }
+        } catch (e: Exception) {
+            e.rethrowIfExpected()
+            AppLogger.error(tag, Constants.Logging.LogMessages.GROUP_UPDATE_ERROR.format(targetGroupId), e)
             null
         }
     }
@@ -164,7 +204,7 @@ class GroupService {
                 val newMembers = request.members.map { memberReq ->
                     // Check if the registered user is already a member of the group
                     if (memberReq.userId != null) {
-                        val userUuid = UUID.fromString(memberReq.userId)
+                        val userUuid = memberReq.userId.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
                         val userAlreadyInGroup = GroupMembersTable.select {
                             (GroupMembersTable.groupId eq targetGroupId) and
                                     (GroupMembersTable.userId eq userUuid) and
@@ -196,9 +236,8 @@ class GroupService {
                 AppLogger.info(tag, Constants.Logging.LogMessages.MEMBER_ADD_SUCCESS.format(targetGroupId))
                 newMembers
             }
-        } catch (e: DuplicateEntityException) {
-            throw e
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.MEMBER_ADD_ERROR.format(targetGroupId), e)
             null
         }
@@ -211,7 +250,9 @@ class GroupService {
                 val now = System.currentTimeMillis()
 
                 val updatedRows = GroupMembersTable.update({
-                    (GroupMembersTable.id eq memberIdToRemove) and (GroupMembersTable.groupId eq targetGroupId)
+                    (GroupMembersTable.id eq memberIdToRemove) and
+                            (GroupMembersTable.groupId eq targetGroupId) and
+                            GroupMembersTable.deletedAt.isNull()
                 }) {
                     it[deletedAt] = now
                     it[updatedAt] = now
@@ -229,14 +270,37 @@ class GroupService {
                     AppLogger.info(tag, Constants.Logging.LogMessages.MEMBER_REMOVE_SUCCESS.format(memberIdToRemove, targetGroupId))
                     true
                 } else {
-                    false
+                    rejectNotFound(Constants.Messages.MEMBER_NOT_FOUND)
                 }
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.MEMBER_REMOVE_ERROR.format(memberIdToRemove, targetGroupId), e)
             false
         }
     }
+
+    private fun ResultRow.toMemberDto() = GroupMemberDto(
+        id = this[GroupMembersTable.id].toString(),
+        groupId = this[GroupMembersTable.groupId].toString(),
+        userId = this[GroupMembersTable.userId]?.toString(),
+        name = this[GroupMembersTable.name],
+        accountDeleted = this[GroupMembersTable.accountDeleted],
+        updatedAt = this[GroupMembersTable.updatedAt],
+        deletedAt = this[GroupMembersTable.deletedAt]
+    )
+
+    private fun ResultRow.toGroupDto(members: List<GroupMemberDto>) = GroupDto(
+        id = this[GroupsTable.id].toString(),
+        name = this[GroupsTable.name],
+        currency = this[GroupsTable.currency],
+        icon = this[GroupsTable.icon],
+        createdById = this[GroupsTable.createdById].toString(),
+        createdAt = this[GroupsTable.createdAt],
+        updatedAt = this[GroupsTable.updatedAt],
+        deletedAt = this[GroupsTable.deletedAt],
+        members = members
+    )
 
     private fun insertMemberAndGetDto(
         groupId: UUID,
@@ -244,18 +308,18 @@ class GroupService {
         now: Long,
         memberId: UUID = UUID.randomUUID()
     ): GroupMemberDto {
-        val userUuid = memberReq.userId?.let { uid ->
-            try {
-                UUID.fromString(uid)
-            } catch (e: IllegalArgumentException) {
-                throw IllegalArgumentException("invalid_user_id_format")
-            }
-        }
+        RequestValidation.requireValidName(
+            memberReq.name, Constants.Validation.MEMBER_NAME_MAX_LENGTH, Constants.Messages.INVALID_MEMBER_NAME
+        )
+
+        val userUuid = memberReq.userId?.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
 
         if (userUuid != null) {
-            val userExists = UsersTable.select { UsersTable.id eq userUuid }.count() > 0
+            val userExists = UsersTable.select {
+                (UsersTable.id eq userUuid) and UsersTable.deletedAt.isNull()
+            }.count() > 0
             if (!userExists) {
-                throw IllegalArgumentException("user_not_found")
+                rejectNotFound(Constants.Messages.USER_NOT_FOUND)
             }
         }
 

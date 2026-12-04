@@ -1,17 +1,21 @@
 package com.jrb.routes
 
 import com.jrb.support.Fixtures
+import com.jrb.support.Session
 import com.jrb.support.api
+import com.jrb.support.createExpense
 import com.jrb.support.newUser
 import com.jrb.support.newWorld
 import com.jrb.support.runTestApp
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.testing.ApplicationTestBuilder
+import java.util.Base64
 import java.util.UUID
-import kotlin.test.Ignore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -24,13 +28,21 @@ class MediaRoutesTest {
 
     private val notBase64 = "%%% this is not base64 %%%"
 
+    // A text file encoded as base64: valid base64, but not an image
+    private val textAsBase64 = Base64.getEncoder().encodeToString("this is not an image".toByteArray())
+
+    private suspend fun ApplicationTestBuilder.getNoRedirect(path: String, session: Session): HttpResponse =
+        createClient { followRedirects = false }.get(path) {
+            header(HttpHeaders.Authorization, session.bearer)
+        }
+
     // ------------------------------------------------------------- authentication
 
     @Test
     fun `every media route requires a token`() = runTestApp {
         val id = UUID.randomUUID().toString()
 
-        assertEquals(HttpStatusCode.Unauthorized, api(HttpMethod.Post, "/media/upload", body = Fixtures.uploadReceiptBody("AAAA", "receipts", id)).status)
+        assertEquals(HttpStatusCode.Unauthorized, api(HttpMethod.Post, "/media/upload", body = Fixtures.uploadReceiptBody("AAAA", id)).status)
         assertEquals(HttpStatusCode.Unauthorized, api(HttpMethod.Post, "/media/avatar/upload", body = Fixtures.uploadAvatarBody("AAAA")).status)
         assertEquals(HttpStatusCode.Unauthorized, api(HttpMethod.Get, "/media/receipt/$id").status)
         assertEquals(HttpStatusCode.Unauthorized, api(HttpMethod.Get, "/media/avatar/$id").status)
@@ -46,11 +58,51 @@ class MediaRoutesTest {
 
     @Test
     fun `receipt upload with invalid base64 returns 400`() = runTestApp {
-        // NOTE: this also returns 400 when the JSON field names are wrong, so keep
-        // Fixtures.uploadReceiptBody in sync with UploadReceiptImageRequest
-        val user = newUser("user")
-        val res = api(HttpMethod.Post, "/media/upload", user, Fixtures.uploadReceiptBody(notBase64, "receipts", UUID.randomUUID().toString()))
+        val w = newWorld()
+        val expenseId = createExpense(w.owner, w.groupId, w.owner)
+
+        val res = api(HttpMethod.Post, "/media/upload", w.owner, Fixtures.uploadReceiptBody(notBase64, expenseId))
+
         assertEquals(HttpStatusCode.BadRequest, res.status)
+    }
+
+    @Test
+    fun `receipt upload of something that is not an image returns 415`() = runTestApp {
+        val w = newWorld()
+        val expenseId = createExpense(w.owner, w.groupId, w.owner)
+
+        val res = api(HttpMethod.Post, "/media/upload", w.owner, Fixtures.uploadReceiptBody(textAsBase64, expenseId))
+
+        assertEquals(HttpStatusCode.UnsupportedMediaType, res.status)
+    }
+
+    @Test
+    fun `receipt upload by someone outside the group returns 403`() = runTestApp {
+        val w = newWorld()
+        val expenseId = createExpense(w.owner, w.groupId, w.owner)
+
+        val res = api(HttpMethod.Post, "/media/upload", w.outsider, Fixtures.uploadReceiptBody(textAsBase64, expenseId))
+
+        assertEquals(HttpStatusCode.Forbidden, res.status)
+    }
+
+    @Test
+    fun `receipt upload for an unknown expense returns 404`() = runTestApp {
+        val user = newUser("user")
+        val res = api(HttpMethod.Post, "/media/upload", user, Fixtures.uploadReceiptBody(textAsBase64, UUID.randomUUID().toString()))
+        assertEquals(HttpStatusCode.NotFound, res.status)
+    }
+
+    @Test
+    fun `a client cannot choose the storage folder of a receipt`() = runTestApp {
+        // The old request accepted a "folder", which allowed overwriting avatars; now an unknown field is rejected
+        val w = newWorld()
+        val expenseId = createExpense(w.owner, w.groupId, w.owner)
+        val body = """{"expenseId":"$expenseId","base64Image":"$textAsBase64","folder":"avatars"}"""
+
+        val res = api(HttpMethod.Post, "/media/upload", w.owner, body)
+
+        assertTrue(res.status == HttpStatusCode.BadRequest || res.status == HttpStatusCode.UnsupportedMediaType)
     }
 
     @Test
@@ -67,25 +119,28 @@ class MediaRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: reject oversized or non image payloads before uploading")
-    fun `upload of a huge or non image payload is rejected with 413 or 400`() = runTestApp {
+    fun `avatar upload of something that is not an image returns 415`() = runTestApp {
+        val user = newUser("user")
+        val res = api(HttpMethod.Post, "/media/avatar/upload", user, Fixtures.uploadAvatarBody(textAsBase64))
+        assertEquals(HttpStatusCode.UnsupportedMediaType, res.status)
+    }
+
+    @Test
+    fun `upload of a huge payload is rejected with 413`() = runTestApp {
         val user = newUser("user")
         val hugeBase64 = "A".repeat(20_000_000)
         val res = api(HttpMethod.Post, "/media/avatar/upload", user, Fixtures.uploadAvatarBody(hugeBase64))
-        assertTrue(res.status == HttpStatusCode.PayloadTooLarge || res.status == HttpStatusCode.BadRequest)
+        assertEquals(HttpStatusCode.PayloadTooLarge, res.status)
     }
 
     // ---------------------------------------------------------------- downloads
 
     @Test
     fun `receipt download redirects to the storage url`() = runTestApp {
-        val user = newUser("user")
-        val expenseId = UUID.randomUUID().toString()
-        val noRedirects = createClient { followRedirects = false }
+        val w = newWorld()
+        val expenseId = createExpense(w.owner, w.groupId, w.owner)
 
-        val res = noRedirects.get("/media/receipt/$expenseId") {
-            header(HttpHeaders.Authorization, user.bearer)
-        }
+        val res = getNoRedirect("/media/receipt/$expenseId", w.member)
 
         assertEquals(HttpStatusCode.Found, res.status)
         val location = res.headers[HttpHeaders.Location]
@@ -94,31 +149,35 @@ class MediaRoutesTest {
     }
 
     @Test
+    fun `an outsider cannot fetch the receipt of an expense of another group`() = runTestApp {
+        val w = newWorld()
+        val expenseId = createExpense(w.owner, w.groupId, w.owner)
+
+        assertEquals(HttpStatusCode.Forbidden, getNoRedirect("/media/receipt/$expenseId", w.outsider).status)
+    }
+
+    @Test
+    fun `fetching the receipt of an unknown expense returns 404`() = runTestApp {
+        val user = newUser("user")
+        assertEquals(HttpStatusCode.NotFound, getNoRedirect("/media/receipt/${UUID.randomUUID()}", user).status)
+    }
+
+    @Test
+    fun `fetching a receipt with an invalid id returns 400`() = runTestApp {
+        val user = newUser("user")
+        assertEquals(HttpStatusCode.BadRequest, getNoRedirect("/media/receipt/not-a-uuid", user).status)
+    }
+
+    @Test
     fun `avatar download redirects to the storage url`() = runTestApp {
         val user = newUser("user")
         val other = newUser("other")
-        val noRedirects = createClient { followRedirects = false }
 
-        val res = noRedirects.get("/media/avatar/${other.userId}") {
-            header(HttpHeaders.Authorization, user.bearer)
-        }
+        val res = getNoRedirect("/media/avatar/${other.userId}", user)
 
         assertEquals(HttpStatusCode.Found, res.status)
         val location = res.headers[HttpHeaders.Location]
         assertNotNull(location)
         assertTrue(location.contains(other.userId))
-    }
-
-    @Test
-    @Ignore("Desired behaviour, not implemented yet: only members of the group may fetch a receipt")
-    fun `an outsider cannot fetch the receipt of an expense of another group`() = runTestApp {
-        val w = newWorld()
-        val noRedirects = createClient { followRedirects = false }
-
-        val res = noRedirects.get("/media/receipt/${UUID.randomUUID()}") {
-            header(HttpHeaders.Authorization, w.outsider.bearer)
-        }
-
-        assertTrue(res.status == HttpStatusCode.Forbidden || res.status == HttpStatusCode.NotFound)
     }
 }

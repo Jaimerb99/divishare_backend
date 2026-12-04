@@ -85,7 +85,7 @@ class AccessControlTest {
                 Fixtures.expenseBody(w.groupId, w.memberRef, 5.0, "After removal", mapOf(w.memberRef to 5.0)),
             ).status,
         )
-        assertEquals(HttpStatusCode.NotFound, api(HttpMethod.Delete, "/expenses/$expenseId", w.member).status)
+        assertEquals(HttpStatusCode.Forbidden, api(HttpMethod.Delete, "/expenses/$expenseId", w.member).status)
     }
 
     @Test

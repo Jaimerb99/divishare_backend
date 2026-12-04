@@ -1,5 +1,10 @@
 package com.jrb.services
 
+import com.jrb.utils.rethrowIfExpected
+import com.jrb.utils.rejectNotFound
+import com.jrb.utils.rejectBadRequest
+import com.jrb.utils.RequestValidation.toUuidOrReject
+import com.jrb.utils.RequestValidation
 import com.jrb.db.SettlementsTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
 import com.jrb.models.CreateSettlementRequest
@@ -28,10 +33,18 @@ class SettlementService {
         return try {
             dbQuery {
                 val now = System.currentTimeMillis()
-                val newSettlementId = UUID.fromString(request.id)
-                val targetGroupId = UUID.fromString(request.groupId)
-                val payerId = UUID.fromString(request.payerId)
-                val receiverId = UUID.fromString(request.receiverId)
+                val newSettlementId = request.id.toUuidOrReject()
+                val targetGroupId = request.groupId.toUuidOrReject()
+                val payerId = request.payerId.toUuidOrReject()
+                val receiverId = request.receiverId.toUuidOrReject()
+
+                // Authorization first, before any lookup that could reveal whether an id already exists
+                SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+
+                RequestValidation.requireValidAmount(request.amount)
+                RequestValidation.requireValidName(request.method, Constants.Validation.SETTLEMENT_METHOD_MAX_LENGTH, Constants.Messages.INVALID_REQUEST_BODY)
+                if (payerId == receiverId) rejectBadRequest(Constants.Messages.SETTLEMENT_SAME_PARTIES)
+                RequestValidation.ensureActiveMembers(targetGroupId, listOf(payerId, receiverId))
 
                 // Verify if settlement ID already exists
                 val exists = SettlementsTable.select { SettlementsTable.id eq newSettlementId }.count() > 0
@@ -73,9 +86,8 @@ class SettlementService {
                     deletedAt = null
                 )
             }
-        } catch (e: DuplicateEntityException) {
-            throw e
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.SETTLEMENT_CREATE_ERROR.format(request.id), e)
             null
         }
@@ -133,6 +145,7 @@ class SettlementService {
                 )
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.SETTLEMENT_FETCH_ERROR.format(targetGroupId), e)
             null
         }
@@ -153,12 +166,15 @@ class SettlementService {
 
                 if (settlementRow == null) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.SETTLEMENT_NOT_FOUND_LOG.format(targetSettlementId))
-                    return@dbQuery null
+                    rejectNotFound(Constants.Messages.SETTLEMENT_NOT_FOUND)
                 }
 
                 val targetGroupId = settlementRow[SettlementsTable.groupId]
 
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+
+                RequestValidation.requireValidAmount(request.amount)
+                RequestValidation.requireValidName(request.method, Constants.Validation.SETTLEMENT_METHOD_MAX_LENGTH, Constants.Messages.INVALID_REQUEST_BODY)
 
                 SettlementsTable.update({ SettlementsTable.id eq targetSettlementId }) {
                     it[amount] = request.amount
@@ -190,6 +206,7 @@ class SettlementService {
                 )
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.SETTLEMENT_UPDATE_ERROR.format(targetSettlementId), e)
             null
         }
@@ -235,6 +252,7 @@ class SettlementService {
                 }
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.SETTLEMENT_DELETE_ERROR.format(targetSettlementId), e)
             false
         }

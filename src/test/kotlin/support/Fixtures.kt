@@ -149,9 +149,8 @@ object Fixtures {
 
     // ------------------------------------------------------------------ media
 
-    fun uploadReceiptBody(base64Image: String, folder: String, expenseId: String): String = buildJsonObject {
+    fun uploadReceiptBody(base64Image: String, expenseId: String): String = buildJsonObject {
         put("base64Image", base64Image)
-        put("folder", folder)
         put("expenseId", expenseId)
     }.toString()
 

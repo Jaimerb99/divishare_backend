@@ -3,11 +3,13 @@
     import com.jrb.models.AuthResponse
     import com.jrb.models.GenericResponse
     import com.jrb.models.LoginRequest
+    import com.jrb.models.LogoutRequest
     import com.jrb.models.LoginResult
     import com.jrb.models.RefreshTokenRequest
     import com.jrb.models.RegisterRequest
     import com.jrb.models.RecoverPasswordRequest
     import com.jrb.models.VerifyPinRequest
+    import com.jrb.models.normalized
     import com.jrb.models.ResetPasswordRequest
     import com.jrb.services.UserService
     import com.jrb.utils.Constants
@@ -20,12 +22,13 @@
     import io.ktor.server.request.*
     import io.ktor.server.response.*
     import io.ktor.server.routing.*
+    import java.util.UUID
 
     fun Route.userRoutes(userService: UserService) {
         route("/users") {
 
             post("/register") {
-                val request = call.receive<RegisterRequest>()
+                val request = call.receive<RegisterRequest>().normalized()
                 val lang = call.getLanguage()
                 val isRegistered = userService.registerUser(request)
 
@@ -49,7 +52,7 @@
             }
 
             post("/login") {
-                val request = call.receive<LoginRequest>()
+                val request = call.receive<LoginRequest>().normalized()
                 val lang = call.getLanguage()
 
                 when (val result = userService.loginUser(request)) {
@@ -110,7 +113,7 @@
             }
 
             post("/refresh") {
-                val request = call.receive<RefreshTokenRequest>()
+                val request = call.receive<RefreshTokenRequest>().normalized()
                 val lang = call.getLanguage()
                 val isValid = userService.validateRefreshToken(request.email, request.deviceId, request.refreshToken)
 
@@ -154,7 +157,7 @@
 
             // 1. Request Recovery (Generates PIN and sends email)
             post("/recover-password") {
-                val request = call.receive<RecoverPasswordRequest>()
+                val request = call.receive<RecoverPasswordRequest>().normalized()
                 val lang = call.getLanguage()
 
                 val isValidForRecovery = userService.recoverPassword(request.email, lang)
@@ -180,7 +183,7 @@
 
             // 2. Verify PIN (Client app calls this to validate the PIN before showing the new password screen)
             post("/verify-pin") {
-                val request = call.receive<VerifyPinRequest>()
+                val request = call.receive<VerifyPinRequest>().normalized()
                 val lang = call.getLanguage()
 
                 val isPinValid = userService.verifyPin(request.email, request.pin)
@@ -206,7 +209,7 @@
 
             // 3. Reset Password (Saves the new encrypted password and clears the PIN from DB)
             post("/reset-password") {
-                val request = call.receive<ResetPasswordRequest>()
+                val request = call.receive<ResetPasswordRequest>().normalized()
                 val lang = call.getLanguage()
 
                 val isResetSuccessful = userService.resetPassword(request)
@@ -232,6 +235,45 @@
 
             // PROTECTED ROUTE: Only users with a valid JWT token
             authenticate(Constants.Security.AUTH_JWT_NAME) {
+                post("/logout") {
+                    val request = call.receive<LogoutRequest>()
+                    val lang = call.getLanguage()
+                    val userEmail = call.principal<JWTPrincipal>()
+                        ?.payload?.getClaim(Constants.Security.CLAIM_EMAIL)?.asString()
+
+                    if (userEmail != null) {
+                        userService.revokeRefreshToken(userEmail, request.deviceId)
+                    }
+
+                    call.respond(
+                        HttpStatusCode.OK,
+                        GenericResponse(
+                            success = true,
+                            message = Messages.get(Constants.Messages.LOGOUT_SUCCESS, lang)
+                        )
+                    )
+                }
+
+                get("/me") {
+                    val lang = call.getLanguage()
+                    val userId = call.principal<JWTPrincipal>()
+                        ?.payload?.getClaim(Constants.Security.CLAIM_USER_ID)?.asString()
+                        ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                    val user = userId?.let { userService.getUserById(it) }
+
+                    if (user != null) {
+                        call.respond(HttpStatusCode.OK, user)
+                    } else {
+                        call.respond(
+                            HttpStatusCode.Unauthorized,
+                            GenericResponse(
+                                success = false,
+                                message = Messages.get(Constants.Messages.UNAUTHORIZED_ACCESS, lang)
+                            )
+                        )
+                    }
+                }
+
                 delete {
                     val lang = call.getLanguage()
 

@@ -16,6 +16,7 @@ import com.jrb.services.SettlementService
 import com.jrb.services.UserService
 import com.jrb.utils.Constants
 import com.jrb.utils.DuplicateEntityException
+import com.jrb.utils.RequestRejectedException
 import com.jrb.utils.Messages
 import com.jrb.utils.getLanguage
 import io.ktor.http.*
@@ -53,6 +54,13 @@ fun Application.configureRouting() {
                     success = false,
                     message = Messages.get(cause.errorCode.name, lang)
                 )
+            )
+        }
+
+        exception<RequestRejectedException> { call, cause ->
+            call.respond(
+                cause.status,
+                GenericResponse(false, Messages.get(cause.messageKey, call.getLanguage()))
             )
         }
 
