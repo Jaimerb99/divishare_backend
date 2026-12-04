@@ -7,6 +7,7 @@ import com.jrb.models.PaginatedResponse
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import com.jrb.utils.SecurityUtils
+import com.jrb.utils.rethrowIfExpected
 import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.select
 import java.util.UUID
@@ -68,6 +69,7 @@ class ActivityLogService {
                 )
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.ACTIVITY_LOG_FETCH_ERROR.format(targetGroupId), e)
             null
         }

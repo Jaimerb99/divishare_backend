@@ -6,17 +6,28 @@ import com.jrb.db.UsersTable
 import com.jrb.models.LoginRequest
 import com.jrb.models.LoginResult
 import com.jrb.models.RegisterRequest
+import com.jrb.models.UserDto
 import com.jrb.models.ResetPasswordRequest
 import com.jrb.utils.AppLanguage
+import com.jrb.utils.AccountPolicy
+import com.jrb.utils.CredentialPolicy
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
+import com.jrb.utils.TokenManager
+import com.jrb.utils.rejectTooManyRequests
+import com.jrb.utils.rethrowIfExpected
+import org.jetbrains.exposed.sql.ResultRow
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
 import org.jetbrains.exposed.sql.and
 import org.jetbrains.exposed.sql.deleteWhere
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.select
 import org.jetbrains.exposed.sql.update
 import org.mindrot.jbcrypt.BCrypt
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.UUID
 
 class UserService {
 
@@ -28,6 +39,8 @@ class UserService {
     // ==========================================
 
     suspend fun registerUser(request: RegisterRequest): Boolean {
+        CredentialPolicy.requireValidRegistration(request.email, request.name, request.password)
+
         return try {
             dbQuery {
                 val existingUser = UsersTable
@@ -86,24 +99,18 @@ class UserService {
                     return@dbQuery LoginResult.InvalidCredentials
                 }
 
-                val deletedAt = userRow[UsersTable.deletedAt]
-                if (deletedAt != null) {
-                    /* val currentTime = System.currentTimeMillis()
-                    val daysPassed = (currentTime - deletedAt) / (1000 * 60 * 60 * 24)
-
-                   if (daysPassed > Constants.User.GRACE_PERIOD_DAYS) {
+                if (userRow[UsersTable.deletedAt] != null) {
+                    if (userRow.isPermanentlyDeleted()) {
                         AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_USER_PERMANENTLY_DELETED.format(request.email))
-                        return@dbQuery LoginResult.PERMANENTLY_DELETED
-                    } else {                        // Acivate when future cron job is made to delete accounts
-                        */AppLogger.info(tag, Constants.Logging.LogMessages.LOGIN_REACTIVATION_REQUIRED.format(request.email))
-                        return@dbQuery LoginResult.DeactivatedReactivateNeeded/*
-                    }*/
-                } else {
-                    val isActive = userRow[UsersTable.isActive]
-                    if (!isActive) {
-                        AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_USER_INACTIVE.format(request.email))
-                        return@dbQuery LoginResult.InvalidCredentials
+                        return@dbQuery LoginResult.PermanentlyDeleted
                     }
+                    AppLogger.info(tag, Constants.Logging.LogMessages.LOGIN_REACTIVATION_REQUIRED.format(request.email))
+                    return@dbQuery LoginResult.DeactivatedReactivateNeeded
+                }
+
+                if (!userRow[UsersTable.isActive]) {
+                    AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_USER_INACTIVE.format(request.email))
+                    return@dbQuery LoginResult.InvalidCredentials
                 }
 
                 val userId = userRow[UsersTable.id].toString()
@@ -129,11 +136,25 @@ class UserService {
                     it[this.email] = email
                     it[this.deviceId] = deviceId
                     it[this.token] = token
+                    it[RefreshTokensTable.expiresAt] = TokenManager.refreshTokenExpiresAt()
                 }
             }
             AppLogger.info(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_SAVED.format(email))
         } catch (e: Exception) {
             AppLogger.error(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_SAVE_ERROR.format(email), e)
+        }
+    }
+
+    suspend fun revokeRefreshToken(email: String, deviceId: String) {
+        try {
+            dbQuery {
+                RefreshTokensTable.deleteWhere {
+                    (RefreshTokensTable.email eq email) and (RefreshTokensTable.deviceId eq deviceId)
+                }
+            }
+            AppLogger.info(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_REVOKED.format(email))
+        } catch (e: Exception) {
+            AppLogger.error(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_REVOKE_ERROR.format(email), e)
         }
     }
 
@@ -145,7 +166,9 @@ class UserService {
                 }.singleOrNull()
 
                 val storedToken = row?.get(RefreshTokensTable.token)
-                val isValid = storedToken != null && storedToken == token
+                val expiresAt = row?.get(RefreshTokensTable.expiresAt)
+                val isValid = storedToken != null && storedToken == token &&
+                        expiresAt != null && expiresAt > System.currentTimeMillis()
 
                 if (!isValid) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_VALIDATION_FAILED.format(email))
@@ -178,10 +201,20 @@ class UserService {
                     return@dbQuery false
                 }
 
+                if (userRow.isPermanentlyDeleted()) {
+                    AppLogger.warn(tag, Constants.Logging.LogMessages.RECOVERY_ACCOUNT_PERMANENTLY_DELETED.format(email))
+                    return@dbQuery false
+                }
+
+                val now = System.currentTimeMillis()
+                requireRecoveryAllowed(userRow, now)
+
                 val numericPin = (Constants.Security.PIN_MIN..Constants.Security.PIN_MAX).random().toString()
 
                 UsersTable.update({ UsersTable.email eq email }) {
                     it[resetPin] = numericPin
+                    it[resetPinExpiresAt] = now + Constants.Security.PIN_TTL_MS
+                    it[resetPinAttempts] = 0
                 }
                 AppLogger.info(tag, Constants.Logging.LogMessages.PIN_GENERATED.format(email))
 
@@ -191,6 +224,7 @@ class UserService {
                 emailService.sendEmail(email, subject, body)
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.RECOVERY_ERROR.format(email), e)
             false
         }
@@ -200,9 +234,8 @@ class UserService {
         return try {
             dbQuery {
                 val userRow = UsersTable.select { UsersTable.email eq email }.singleOrNull()
-                val storedPin = userRow?.get(UsersTable.resetPin)
-
-                val isValid = storedPin != null && storedPin == pin
+                val isValid = userRow != null && !userRow.isPermanentlyDeleted() &&
+                        checkPin(userRow, pin, System.currentTimeMillis())
 
                 if (isValid) {
                     AppLogger.info(tag, Constants.Logging.LogMessages.PIN_VERIFICATION_SUCCESS.format(email))
@@ -212,18 +245,22 @@ class UserService {
                 isValid
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.PIN_VERIFICATION_FAILED.format(email), e)
             false
         }
     }
 
     suspend fun resetPassword(request: ResetPasswordRequest): Boolean {
+        CredentialPolicy.requireStrongPassword(request.newPassword)
+
         return try {
             dbQuery {
                 val userRow = UsersTable.select { UsersTable.email eq request.email }.singleOrNull()
-                val storedPin = userRow?.get(UsersTable.resetPin)
 
-                if (storedPin == null || storedPin != request.pin) {
+                if (userRow == null || userRow.isPermanentlyDeleted() ||
+                    !checkPin(userRow, request.pin, System.currentTimeMillis())
+                ) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.PASSWORD_RESET_FAILED.format(request.email))
                     return@dbQuery false
                 }
@@ -233,11 +270,12 @@ class UserService {
                 val updatedCount = UsersTable.update({ UsersTable.email eq request.email }) {
                     it[passwordHash] = hashedPassword
                     it[resetPin] = null
+                    it[resetPinExpiresAt] = null
+                    it[resetPinAttempts] = 0
                     it[isActive] = true
                     it[deletedAt] = null
                 }
                 RefreshTokensTable.deleteWhere { RefreshTokensTable.email eq request.email }
-
 
                 val isSuccess = updatedCount > 0
                 if (isSuccess) {
@@ -246,14 +284,47 @@ class UserService {
                 isSuccess
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.PASSWORD_RESET_FAILED.format(request.email), e)
             false
         }
     }
 
-    // ==========================================
-    //  ACCOUNT MANAGEMENT
-    // ==========================================
+    // A new code is refused while the previous one is fresh, or while a locked one has not expired yet.
+    // This also limits how many guesses can be made per hour and how many emails an account can receive.
+    private fun requireRecoveryAllowed(userRow: ResultRow, now: Long) {
+        val expiresAt = userRow[UsersTable.resetPinExpiresAt] ?: return
+        if (expiresAt <= now) return
+
+        val issuedAt = expiresAt - Constants.Security.PIN_TTL_MS
+        val isLocked = userRow[UsersTable.resetPinAttempts] >= Constants.Security.PIN_MAX_ATTEMPTS
+        if (isLocked || now - issuedAt < Constants.Security.PIN_RESEND_COOLDOWN_MS) {
+            rejectTooManyRequests(Constants.Messages.RECOVERY_TOO_SOON)
+        }
+    }
+
+    // Compares the code in constant time and counts every wrong attempt; after PIN_MAX_ATTEMPTS the code
+    // is locked until it expires. MUST run inside a dbQuery block.
+    private fun checkPin(userRow: ResultRow, pin: String, now: Long): Boolean {
+        val storedPin = userRow[UsersTable.resetPin]
+        val expiresAt = userRow[UsersTable.resetPinExpiresAt]
+        if (storedPin == null || expiresAt == null || expiresAt <= now) return false
+
+        if (userRow[UsersTable.resetPinAttempts] >= Constants.Security.PIN_MAX_ATTEMPTS) {
+            rejectTooManyRequests(Constants.Messages.PIN_LOCKED)
+        }
+
+        val matches = MessageDigest.isEqual(
+            storedPin.toByteArray(StandardCharsets.UTF_8),
+            pin.toByteArray(StandardCharsets.UTF_8)
+        )
+        if (!matches) {
+            UsersTable.update({ UsersTable.id eq userRow[UsersTable.id] }) {
+                it[resetPinAttempts] = UsersTable.resetPinAttempts + 1
+            }
+        }
+        return matches
+    }
 
     suspend fun deleteUser(email: String): Boolean {
         return try {
@@ -279,6 +350,13 @@ class UserService {
         }
     }
 
+    suspend fun getUserById(userId: UUID): UserDto? = dbQuery {
+        UsersTable
+            .select { (UsersTable.id eq userId) and UsersTable.deletedAt.isNull() }
+            .singleOrNull()
+            ?.let { UserDto(id = it[UsersTable.id].toString(), email = it[UsersTable.email], name = it[UsersTable.name]) }
+    }
+
     suspend fun getUserIdByEmail(email: String): String? {
         return try {
             dbQuery {
@@ -290,4 +368,7 @@ class UserService {
             null
         }
     }
+
+    private fun ResultRow.isPermanentlyDeleted(): Boolean =
+        this[UsersTable.deletedAt]?.let { AccountPolicy.isGracePeriodOver(it) } == true
 }

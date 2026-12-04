@@ -2,6 +2,7 @@ package com.jrb.routes
 
 import com.jrb.models.AddGroupMembersRequest
 import com.jrb.models.CreateGroupRequest
+import com.jrb.models.UpdateGroupRequest
 import com.jrb.services.GroupService
 import com.jrb.utils.Constants
 import com.jrb.utils.Messages
@@ -16,6 +17,7 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 
 fun Route.groupRoutes(groupService: GroupService) {
@@ -56,6 +58,28 @@ fun Route.groupRoutes(groupService: GroupService) {
                     call.respond(HttpStatusCode.OK, groups)
                 } else {
                     call.respond(HttpStatusCode.InternalServerError, Messages.get(Constants.Messages.GROUP_FETCH_FAILED, lang))
+                }
+            }
+
+            put("/{groupId}") {
+                val lang = call.getLanguage()
+
+                val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@put
+                val targetGroupId = call.getUuidPathParameterOrRespond("groupId", Constants.Messages.INVALID_GROUP_ID, lang) ?: return@put
+
+                val request = try {
+                    call.receive<UpdateGroupRequest>()
+                } catch (e: Exception) {
+                    call.respond(HttpStatusCode.BadRequest, Messages.get(Constants.Messages.INVALID_REQUEST_BODY, lang))
+                    return@put
+                }
+
+                val updatedGroup = groupService.updateGroup(authenticatedUserId, targetGroupId, request)
+
+                if (updatedGroup != null) {
+                    call.respond(HttpStatusCode.OK, updatedGroup)
+                } else {
+                    call.respond(HttpStatusCode.InternalServerError, Messages.get(Constants.Messages.GROUP_UPDATE_FAILED, lang))
                 }
             }
 

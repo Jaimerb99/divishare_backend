@@ -19,6 +19,9 @@ object TokenManager {
             .sign(Algorithm.HMAC256(AppConfig.jwtSecret))
     }
 
+    fun refreshTokenExpiresAt(now: Long = System.currentTimeMillis()): Long =
+        now + Constants.Security.REFRESH_TOKEN_EXPIRATION_DAYS * Constants.Time.MILLIS_PER_DAY
+
     // Generates a long-lived secure random string (Refresh Token)
     fun generateRefreshToken(): String {
         val random = ByteArray(32)

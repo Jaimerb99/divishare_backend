@@ -7,6 +7,7 @@ import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 class MediaService {
 
@@ -47,6 +48,21 @@ class MediaService {
             }
         }
     }
+
+    /**
+     * Deletes an image from Cloudinary. Deleting an image that does not exist is not an error.
+     */
+    suspend fun deleteImage(folder: String, publicId: String) {
+        withContext(Dispatchers.IO) {
+            cloudinary.uploader().destroy(
+                "divishare/$folder/$publicId",
+                ObjectUtils.asMap("invalidate", true)
+            )
+        }
+    }
+
+    suspend fun deleteAvatar(userId: UUID) =
+        deleteImage(Constants.CloudinaryConfig.FOLDER_AVATARS, userId.toString())
 
     /**
      * Generates the secure public download URL for a Cloudinary resource based on its public ID and folder.

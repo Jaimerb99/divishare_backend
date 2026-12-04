@@ -6,12 +6,14 @@ import com.jrb.models.GenericResponse
 import com.jrb.utils.AppConfig
 import com.jrb.utils.Constants
 import com.jrb.utils.Messages
+import com.jrb.utils.SecurityUtils
 import com.jrb.utils.getLanguage
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
 import io.ktor.server.auth.jwt.*
 import io.ktor.server.response.*
+import java.util.UUID
 
 fun Application.configureSecurity() {
     authentication {
@@ -30,9 +32,14 @@ fun Application.configureSecurity() {
             )
 
             // Keep original audience validation but also ensure the email claim exists and is not empty
+            // and that the account behind it has not been deleted since the token was issued
             validate { credential ->
+                val userId = credential.payload.getClaim(Constants.Security.CLAIM_USER_ID).asString()
+                    ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+
                 if (credential.payload.audience.contains(AppConfig.jwtAudience) &&
-                    credential.payload.getClaim(Constants.Security.CLAIM_EMAIL).asString().isNotEmpty()
+                    credential.payload.getClaim(Constants.Security.CLAIM_EMAIL).asString().isNotEmpty() &&
+                    userId != null && SecurityUtils.isAccountActive(userId)
                 ) {
                     JWTPrincipal(credential.payload)
                 } else {

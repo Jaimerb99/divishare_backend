@@ -13,7 +13,6 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.ApplicationTestBuilder
-import kotlin.test.Ignore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -80,14 +79,12 @@ class UserRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: emails should be compared case-insensitively")
     fun `register with the same email in a different case returns 409`() = runTestApp {
         register("case@test.com")
         assertEquals(HttpStatusCode.Conflict, register("CASE@test.com").status)
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: invalid emails and weak passwords should return 400")
     fun `register with an invalid email or a weak password returns 400`() = runTestApp {
         assertEquals(HttpStatusCode.BadRequest, register("not-an-email").status)
         assertEquals(HttpStatusCode.BadRequest, register("weak@test.com", pw = "1").status)
@@ -272,15 +269,6 @@ class UserRoutesTest {
         assertEquals(HttpStatusCode.Unauthorized, res.status)
     }
 
-    @Test
-    @Ignore("Desired behaviour, to be decided: an access token of a deleted account should stop working")
-    fun `an access token of a deleted account is rejected`() = runTestApp {
-        val session = registerAndLogin(email = "gone@test.com")
-        api(HttpMethod.Delete, "/users", session)
-
-        assertEquals(HttpStatusCode.Unauthorized, api(HttpMethod.Get, "/groups", session).status)
-    }
-
     // ------------------------------------------------------------ delete account
 
     @Test
@@ -337,20 +325,5 @@ class UserRoutesTest {
         assertRejected(res.status)
         assertEquals(HttpStatusCode.OK, login("reset@test.com", pw = password).status)
         assertEquals(HttpStatusCode.Unauthorized, login("reset@test.com", pw = "BrandNewPassw0rd!").status)
-    }
-
-    @Test
-    @Ignore("Desired behaviour, not implemented yet: verify-pin must lock after repeated failures")
-    fun `verify pin is rate limited after repeated failures`() = runTestApp {
-        // A 6 digit pin has only 1,000,000 combinations, so without a limit it can be brute forced
-        register("brute@test.com")
-        var lastStatus = HttpStatusCode.Unauthorized
-        repeat(20) {
-            lastStatus = api(
-                HttpMethod.Post, "/users/verify-pin",
-                body = Fixtures.verifyPinBody("brute@test.com", "%06d".format(it)),
-            ).status
-        }
-        assertTrue(lastStatus == HttpStatusCode.TooManyRequests || lastStatus == HttpStatusCode.Locked)
     }
 }

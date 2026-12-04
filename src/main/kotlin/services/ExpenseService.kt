@@ -1,5 +1,9 @@
 package com.jrb.services
 
+import com.jrb.utils.rethrowIfExpected
+import com.jrb.utils.rejectNotFound
+import com.jrb.utils.RequestValidation.toUuidOrReject
+import com.jrb.utils.RequestValidation
 import com.jrb.db.ExpenseSplitsTable
 import com.jrb.db.ExpensesTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
@@ -34,12 +38,17 @@ class ExpenseService {
         return try {
             dbQuery {
                 val now = System.currentTimeMillis()
-                val newExpenseId = UUID.fromString(request.id)
-                val targetGroupId = UUID.fromString(request.groupId)
-                val payerId = UUID.fromString(request.paidById)
+                val newExpenseId = request.id.toUuidOrReject()
+                val targetGroupId = request.groupId.toUuidOrReject()
+                val payerId = request.paidById.toUuidOrReject()
+                val owedByIds = request.splits.map { it.owedById.toUuidOrReject() }
 
                 // Authorization first, before any lookup that could reveal whether an id already exists
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+
+                RequestValidation.requireValidAmount(request.amount)
+                RequestValidation.requireValidSplits(request.amount, request.splits)
+                RequestValidation.ensureActiveMembers(targetGroupId, owedByIds + payerId)
 
                 // Verify if the expense ID already exists
                 val exists = ExpensesTable.select { ExpensesTable.id eq newExpenseId }.count() > 0
@@ -48,7 +57,7 @@ class ExpenseService {
                 }
 
                 // Extract all split IDs and verify if any of them already exists
-                val splitIds = request.splits.map { UUID.fromString(it.id) }
+                val splitIds = request.splits.map { it.id.toUuidOrReject() }
                 val existingSplitsCount = ExpenseSplitsTable.select {
                     ExpenseSplitsTable.id inList splitIds
                 }.count()
@@ -95,11 +104,8 @@ class ExpenseService {
                     splits = splitDtos
                 )
             }
-        } catch (e: DuplicateEntityException) {
-            throw e
-        } catch (e: SecurityException) {
-            throw e
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.EXPENSE_CREATE_ERROR.format(request.id), e)
             null
         }
@@ -190,6 +196,7 @@ class ExpenseService {
                 )
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.EXPENSE_FETCH_ERROR.format(targetGroupId), e)
             null
         }
@@ -210,13 +217,17 @@ class ExpenseService {
 
                 if (expenseRow == null) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.EXPENSE_NOT_FOUND_LOG.format(targetExpenseId))
-                    return@dbQuery null
+                    rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
                 }
 
                 val targetGroupId = expenseRow[ExpensesTable.groupId]
                 val paidById = expenseRow[ExpensesTable.paidById]
 
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+
+                RequestValidation.requireValidAmount(request.amount)
+                RequestValidation.requireValidSplits(request.amount, request.splits)
+                RequestValidation.ensureActiveMembers(targetGroupId, request.splits.map { it.owedById.toUuidOrReject() })
 
                 ExpensesTable.update({ ExpensesTable.id eq targetExpenseId }) {
                     it[description] = request.description
@@ -258,6 +269,7 @@ class ExpenseService {
                 )
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.EXPENSE_UPDATE_ERROR.format(targetExpenseId), e)
             null
         }
@@ -308,6 +320,7 @@ class ExpenseService {
                 }
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.EXPENSE_DELETE_ERROR.format(targetExpenseId), e)
             false
         }
@@ -319,8 +332,8 @@ class ExpenseService {
         now: Long
     ): List<ExpenseSplitDto> {
         return splitRequests.map { splitReq ->
-            val newSplitId = UUID.fromString(splitReq.id)
-            val owedById = UUID.fromString(splitReq.owedById)
+            val newSplitId = splitReq.id.toUuidOrReject()
+            val owedById = splitReq.owedById.toUuidOrReject()
 
             ExpenseSplitsTable.insert {
                 it[id] = newSplitId

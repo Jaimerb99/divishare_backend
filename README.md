@@ -240,7 +240,7 @@ The entry point is `io.ktor.server.netty.EngineMain`, which loads the main modul
 
 ### Error handling
 
-Ktor's `StatusPages` catches `BadRequestException`, `DuplicateEntityException`, `SecurityException` and `Throwable`, and returns a localized `GenericResponse` JSON instead of raw stack traces (e.g. `400 Bad Request`, `403 Forbidden`, `409 Conflict`).
+Ktor's `StatusPages` catches `RequestRejectedException`, `BadRequestException`, `DuplicateEntityException`, `SecurityException` and `Throwable`, and returns a localized `GenericResponse` JSON instead of raw stack traces (e.g. `400 Bad Request`, `403 Forbidden`, `409 Conflict`).
 
 ```json
 {
@@ -248,6 +248,31 @@ Ktor's `StatusPages` catches `BadRequestException`, `DuplicateEntityException`, 
   "message": "<localized message>"
 }
 ```
+
+Status codes used by the API:
+
+| Code  | When                                                                                                   |
+|:------|:-------------------------------------------------------------------------------------------------------|
+| `400` | Malformed JSON, invalid ids, blank or too long names, amount <= 0, inconsistent splits, weak password, invalid email, invalid base64 |
+| `401` | Missing or invalid token, wrong credentials, wrong or expired recovery PIN                             |
+| `403` | The caller is not an active member of the group (expenses, settlements, receipts, members)             |
+| `404` | Unknown group, member, expense, settlement or user                                                     |
+| `409` | Duplicate email or member already in the group                                                         |
+| `413` | Image larger than 5 MB                                                                                 |
+| `415` | Image that is not JPEG, PNG or WebP                                                                    |
+| `429` | Recovery PIN locked after 5 wrong attempts, or a new PIN requested less than 60 s after the previous one |
+
+### Credential policy
+
+- Emails are trimmed and lower-cased on every public endpoint, then checked against `^[^@\s]+@[^@\s]+\.[^@\s]+$`.
+- Passwords need 8 to 72 bytes (BCrypt ignores anything past 72) with an uppercase letter, a lowercase letter, a digit and a special character. The app shows these rules in sign up and reset password.
+- Recovery PIN: 6 digits, valid for 15 minutes, compared in constant time. After 5 wrong attempts it stays locked until it expires. Resetting the password clears the PIN and revokes every refresh token.
+
+### Media rules
+
+- Receipts: only active members of the expense's group can upload or read them. The storage folder is fixed on the server and the file is named after the expense id.
+- Avatars: the target user is always the authenticated user.
+- Uploads are decoded and checked by their magic bytes (JPEG, PNG, WebP) and limited to 5 MB.
 
 ### Authentication
 
@@ -257,7 +282,7 @@ Almost every route is protected by Ktor JWT authentication (`Constants.Security.
 Authorization: Bearer <jwt>
 ```
 
-Access tokens are short-lived (15 minutes) and carry these claims: `aud`, `iss`, `email`, `userId` and `exp`. Clients renew them with `POST /users/refresh` using a refresh token and their `deviceId`; refresh tokens are rotated on use.
+Access tokens are short-lived (15 minutes) and carry these claims: `aud`, `iss`, `email`, `userId` and `exp`. On every request the account behind the token must still exist and not be deleted, so deleting an account invalidates its access tokens immediately. Clients renew them with `POST /users/refresh` using a refresh token and their `deviceId`; refresh tokens are rotated on use and expire after 90 days without being used (each refresh renews the period).
 
 ## 7. Database
 
@@ -287,6 +312,7 @@ erDiagram
     String email PK, FK
     String device_id PK
     String token
+    Long expires_at
   }
 
   GroupsTable {
@@ -304,6 +330,7 @@ erDiagram
     UUID group_id FK
     UUID user_id FK "Nullable (Ghost users)"
     String name
+    Boolean account_deleted
     Long updated_at
     Long deleted_at "Nullable"
   }
@@ -402,6 +429,7 @@ erDiagram
 | `email`    | `String` | References `UsersTable.email` (part of PK) |
 | `deviceId` | `String` | Unique device identifier (part of PK)      |
 | `token`    | `String` | The refresh token                          |
+| `expiresAt`| `Long`   | Expiry in Unix ms: 90 days from the last login or refresh (sliding) |
 
 ### Groups & members
 
@@ -424,6 +452,7 @@ erDiagram
 | `groupId`   | `UUID`   | References `GroupsTable`                        |
 | `userId`    | `UUID?`  | References `UsersTable`; `null` for ghost users |
 | `name`      | `String` | Display name (useful for ghosts or nicknames)   |
+| `accountDeleted` | `Boolean` | `true` once the person's account was anonymized; `name` is then an anonymous placeholder |
 | `updatedAt` | `Long`   | Sync metadata                                   |
 | `deletedAt` | `Long?`  | Soft delete                                     |
 
@@ -515,7 +544,7 @@ Internally, login uses a `LoginResult` sealed class with the states `Success(use
 | Model                    | Purpose & key fields                                                                                                                             |
 |:-------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------|
 | `GroupDto`               | `id`, `name`, `currency`, `createdById`, `createdAt`, `updatedAt`, optional `deletedAt`, embedded `members` (`GroupMemberDto`, empty by default) |
-| `GroupMemberDto`         | `id`, `groupId`, `userId` (nullable: `null` for ghost users), `name`, `updatedAt`, optional `deletedAt`                                          |
+| `GroupMemberDto`         | `id`, `groupId`, `userId` (nullable: `null` for ghost users), `name`, `accountDeleted` (default `false`), `updatedAt`, optional `deletedAt`          |
 | `CreateGroupRequest`     | `id` (client-generated), `name`, `currency`, `createdAt`, `initialMembers` (list of `CreateMemberRequest`)                                       |
 | `CreateMemberRequest`    | `userId` (nullable), `name`                                                                                                                      |
 | `AddGroupMembersRequest` | `members`: list of `CreateMemberRequest`                                                                                                         |
@@ -542,7 +571,7 @@ Internally, login uses a `LoginResult` sealed class with the states `Success(use
 
 | Model                       | Purpose & key fields                                         |
 |:----------------------------|:-------------------------------------------------------------|
-| `UploadReceiptImageRequest` | `expenseId`, `base64Image` (defaults to the receipts folder) |
+| `UploadReceiptImageRequest` | `expenseId`, `base64Image` |
 | `UploadAvatarRequest`       | `base64Image`                                                |
 | `UploadResponse`            | `success`, `message`, `imageUrl` (Cloudinary)                |
 
@@ -566,6 +595,8 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 | `POST`   | `/users/register`         |  🌐  | Registers a new user                                                                                                                         |
 | `POST`   | `/users/login`            |  🌐  | Authenticates and returns JWT + refresh token                                                                                                |
 | `POST`   | `/users/refresh`          |  🌐  | Issues a new JWT from a valid refresh token and device ID                                                                                    |
+| `POST`   | `/users/logout`           |  🔒  | Revokes the refresh token of the given `deviceId`; other devices keep their session                                                          |
+| `GET`    | `/users/me`               |  🔒  | Returns `id`, `email` and `name` of the authenticated user                                                                                   |
 | `POST`   | `/users/recover-password` |  🌐  | Generates and emails a 6-digit recovery PIN                                                                                                  |
 | `POST`   | `/users/verify-pin`       |  🌐  | Validates the recovery PIN                                                                                                                   |
 | `POST`   | `/users/reset-password`   |  🌐  | Sets a new password using the validated PIN                                                                                                  |
@@ -705,7 +736,7 @@ Services orchestrate database transactions (wrapped in `dbQuery` blocks), enforc
 
 | Service              | Responsibilities                                                                                                                                                                                                                                                                                                                                                                                                 |
 |:---------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `UserService`        | Passwords hashed with **BCrypt** (unique salt); JWT refresh token rotation and validation; 3-step password recovery (generate numeric PIN, validate PIN, reset password); **soft delete** of accounts (`isActive = false` + `deletedAt`) with a 30-day grace period; at login, a deactivated account must reset its password to be reactivated, and one past the grace period is reported as permanently deleted |
+| `UserService`        | Passwords hashed with **BCrypt** (unique salt); JWT refresh token rotation and validation; 3-step password recovery (generate numeric PIN, validate PIN, reset password); **soft delete** of accounts (`isActive = false` + `deletedAt`) with a 30-day grace period; at login, a deactivated account must reset its password to be reactivated, and one past the grace period is reported as permanently deleted and can no longer recover its password (`AccountPolicy`); refresh tokens expire after 90 days and `/users/logout` revokes the one of a device |
 | `EmailService`       | Sends transactional emails (e.g. recovery PINs) with `javax.mail` over SMTP with TLS                                                                                                                                                                                                                                                                                                                             |
 | `GroupService`       | Creates groups and manages memberships; supports ghost users (`null` userId); prevents adding the same registered user twice to a group                                                                                                                                                                                                                                                                          |
 | `ExpenseService`     | Aborts on duplicate expense/split IDs (`DuplicateEntityException`); pagination with SQL `LIMIT`/`OFFSET`; `includeDeleted` and `since` for sync; updates replace the old splits atomically in one transaction                                                                                                                                                                                                    |
@@ -727,6 +758,21 @@ Keeps the exchange rate table up to date so expenses can be converted across cur
   3. Wipes the old rows from `ExchangeRatesTable`.
   4. `batchInsert`s the fresh rates (against USD).
 - Can be disabled with `workers.enabled = false`.
+
+### `AccountCleanupWorker`
+
+Housekeeping for sessions and deleted accounts.
+
+- **Scheduler:** `SingleThreadScheduledExecutor`, first run one minute after startup
+- **Frequency:** every **24 hours**
+- **Steps:**
+  1. Deletes the refresh tokens whose `expiresAt` has passed.
+  2. Anonymizes every account deleted more than **30 days** ago (`Constants.User.GRACE_PERIOD_DAYS`): email becomes `deleted_<userId>@deleted.divishare.local`, the name becomes `Deleted User`, and the password hash and reset PIN are cleared.
+  3. The memberships of that user keep their place in the group (balances and history are preserved) but are renamed to `Deleted User` and flagged with `accountDeleted = true`, so clients can show a localized label. Both the member and the group get a new `updatedAt` so clients pick the change up in their next incremental sync.
+  4. Removes the user's avatar from Cloudinary beforehand. A failure there is logged and does not stop the anonymization.
+- Accounts are anonymized, not physically deleted, because groups, members and audit entries reference them. The original email becomes free to register again.
+- One transaction per account, so a failure on one account does not block the rest. The job never throws, so a failed pass does not cancel the following ones.
+- Can be disabled with `workers.enabled = false`; tests build the worker with a fake `removeAvatar` and trigger a pass with `runOnce(now)`.
 
 ## 12. Utilities, Security & Localization
 

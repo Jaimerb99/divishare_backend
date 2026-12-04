@@ -12,6 +12,9 @@ object GroupMembersTable : Table("group_members") {
     // Display name (e.g., "Carlos"). Useful for ghost users or overriding real names locally
     val name = varchar("name", 128)
 
+    // True once the account of this member was anonymized; clients show a localized "former member" label
+    val accountDeleted = bool("account_deleted").default(false)
+
     // Sync metadata
     val updatedAt = long("updated_at")
     val deletedAt = long("deleted_at").nullable()

@@ -11,6 +11,7 @@ object Constants {
         const val ERROR_INTERNAL_SERVER = "error_internal_server"
         const val REFRESH_SUCCESS = "refresh_success"
         const val REFRESH_ERROR = "refresh_error"
+        const val LOGOUT_SUCCESS = "logout_success"
         const val DELETE_SUCCESS = "delete_success"
         const val DELETE_ERROR = "delete_error"
         const val RECOVERY_INVALID = "recovery_invalid"
@@ -30,6 +31,7 @@ object Constants {
         const val INVALID_REQUEST_BODY = "invalid_request_body"
         const val GROUP_CREATION_FAILED = "group_creation_failed"
         const val GROUP_FETCH_FAILED = "group_fetch_failed"
+        const val GROUP_UPDATE_FAILED = "group_update_failed"
         const val EXPENSE_CREATION_FAILED = "expense_creation_failed"
         const val INVALID_GROUP_ID = "invalid_group_id"
         const val EXPENSE_FETCH_FAILED = "expense_fetch_failed"
@@ -47,6 +49,23 @@ object Constants {
         const val SETTLEMENT_ALREADY_EXISTS = "settlement_already_exists"
         const val IMAGE_UPLOAD_SUCCESS = "image_upload_success"
         const val IMAGE_UPLOAD_ERROR = "image_upload_error"
+        const val IMAGE_TOO_LARGE = "image_too_large"
+        const val IMAGE_UNSUPPORTED = "image_unsupported"
+        const val INVALID_AMOUNT = "invalid_amount"
+        const val INVALID_SPLITS = "invalid_splits"
+        const val INVALID_PARTICIPANTS = "invalid_participants"
+        const val SETTLEMENT_SAME_PARTIES = "settlement_same_parties"
+        const val SETTLEMENT_NOT_FOUND = "settlement_not_found"
+        const val GROUP_NOT_FOUND = "group_not_found"
+        const val MEMBER_NOT_FOUND = "member_not_found"
+        const val USER_NOT_FOUND = "user_not_found"
+        const val INVALID_GROUP_NAME = "invalid_group_name"
+        const val INVALID_MEMBER_NAME = "invalid_member_name"
+        const val INVALID_EMAIL = "invalid_email"
+        const val INVALID_NAME = "invalid_name"
+        const val WEAK_PASSWORD = "weak_password"
+        const val PIN_LOCKED = "pin_locked"
+        const val RECOVERY_TOO_SOON = "recovery_too_soon"
     }
 
     object Localization {
@@ -64,11 +83,36 @@ object Constants {
 
     object Security {
         const val JWT_EXPIRATION_MS = 900_000L // 15 minutes
+        const val REFRESH_TOKEN_EXPIRATION_DAYS = 90L
         const val AUTH_JWT_NAME = "auth-jwt"
         const val CLAIM_EMAIL = "email"
         const val PIN_MIN = 100000
         const val PIN_MAX = 999999
+        const val PIN_TTL_MS = 15 * 60_000L
+        const val PIN_MAX_ATTEMPTS = 5
+        const val PIN_RESEND_COOLDOWN_MS = 60_000L
         const val CLAIM_USER_ID = "userId"
+    }
+
+    object Validation {
+        const val AMOUNT_MAX = 1_000_000_000.0
+        // Half a cent: amounts travel as decimals, so the shares of an expense may differ from its total by rounding
+        const val SPLIT_TOLERANCE = 0.005
+        const val GROUP_NAME_MAX_LENGTH = 128
+        const val MEMBER_NAME_MAX_LENGTH = 128
+        const val USER_NAME_MAX_LENGTH = 128
+        const val SETTLEMENT_METHOD_MAX_LENGTH = 32
+        const val EMAIL_MAX_LENGTH = 128
+        const val IMAGE_MAX_BYTES = 5 * 1024 * 1024
+    }
+
+    object Time {
+        const val MILLIS_PER_DAY = 86_400_000L
+    }
+
+    object Workers {
+        const val CLEANUP_INITIAL_DELAY_MINUTES = 1L
+        const val CLEANUP_INTERVAL_MINUTES = 24L * 60L
     }
 
     // Auth related constants
@@ -96,6 +140,8 @@ object Constants {
             const val LOGIN_INVALID_PASSWORD = "Login attempt failed: Invalid password for user -> %s"
             const val LOGIN_ERROR = "Critical database error during login for user: %s"
 
+            const val REFRESH_TOKEN_REVOKED = "Refresh token revoked for user -> %s"
+            const val REFRESH_TOKEN_REVOKE_ERROR = "Failed to revoke refresh token for user: %s"
             const val REFRESH_TOKEN_SAVED = "Refresh token updated successfully for user -> %s"
             const val REFRESH_TOKEN_SAVE_ERROR = "Failed to save refresh token for user: %s"
 
@@ -107,6 +153,7 @@ object Constants {
 
             const val RECOVERY_REQUESTED = "Password recovery requested for -> %s"
             const val RECOVERY_UNSUPPORTED_PROVIDER = "Recovery denied: User is not LOCAL -> %s"
+            const val RECOVERY_ACCOUNT_PERMANENTLY_DELETED = "Recovery denied: Account permanently deleted -> %s"
             const val RECOVERY_USER_NOT_FOUND = "Recovery denied: User not found -> %s"
             const val RECOVERY_ERROR = "Critical error during password recovery for: %s"
             const val EMAIL_SENT_SUCCESS = "Recovery email successfully sent to -> %s"
@@ -122,6 +169,11 @@ object Constants {
             const val LOGIN_REACTIVATION_REQUIRED = "Login blocked: User must reset password to reactivate -> %s"
             const val LOGIN_WRONG_PROVIDER = "Login attempt failed: User must use %s -> %s"
 
+            const val CLEANUP_REFRESH_TOKENS_PURGED = "Cleanup: %d expired refresh tokens removed"
+            const val CLEANUP_ACCOUNTS_ANONYMIZED = "Cleanup: %d accounts past the grace period anonymized"
+            const val CLEANUP_ACCOUNT_ERROR = "Cleanup: failed to anonymize account %s"
+            const val CLEANUP_AVATAR_ERROR = "Cleanup: failed to remove the avatar of account %s"
+            const val CLEANUP_EXCEPTION = "Exception during the periodic cleanup"
             const val CURRENCY_FETCH_START = "Fetching latest currency rates from external API..."
             const val CURRENCY_FETCH_SUCCESS = "Successfully updated %d exchange rates."
             const val CURRENCY_FETCH_FAILED_HTTP = "Failed to fetch rates. HTTP Status: %d"
@@ -130,6 +182,8 @@ object Constants {
             const val GROUP_CREATE_SUCCESS = "Group created successfully with ID: %s"
             const val GROUP_CREATE_ERROR = "Error creating group with ID: %s"
             const val GROUP_FETCH_ERROR = "Error fetching groups for user ID: %s"
+            const val GROUP_UPDATE_SUCCESS = "Group updated successfully: %s"
+            const val GROUP_UPDATE_ERROR = "Error updating group: %s"
 
             const val EXPENSE_CREATE_SUCCESS = "Expense created successfully with ID: %s"
             const val EXPENSE_CREATE_ERROR = "Error creating expense with ID: %s"

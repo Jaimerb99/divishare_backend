@@ -16,7 +16,6 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.ApplicationTestBuilder
 import java.util.UUID
-import kotlin.test.Ignore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -101,7 +100,6 @@ class SettlementRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: amounts must be greater than zero")
     fun `create settlement with a zero or negative amount returns 400`() = runTestApp {
         val w = newWorld()
         for (amount in listOf(0.0, -3.0)) {
@@ -114,7 +112,6 @@ class SettlementRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: payer and receiver must differ and belong to the group")
     fun `create settlement to yourself or with a user outside the group returns 400`() = runTestApp {
         val w = newWorld()
         val toSelf = api(
@@ -252,7 +249,6 @@ class SettlementRoutesTest {
     }
 
     @Test
-    @Ignore("Desired behaviour, not implemented yet: updating a missing settlement should be 404, not 500")
     fun `update of an unknown settlement returns 404`() = runTestApp {
         val w = newWorld()
         val res = api(
@@ -305,7 +301,7 @@ class SettlementRoutesTest {
         val w = newWorld()
         val id = createSettlement(w.owner, w.groupId, from = w.owner, to = w.member)
 
-        assertEquals(HttpStatusCode.NotFound, api(HttpMethod.Delete, "/settlements/$id", w.outsider).status)
+        assertEquals(HttpStatusCode.Forbidden, api(HttpMethod.Delete, "/settlements/$id", w.outsider).status)
         assertEquals(1, count(w.owner, w.groupId))
     }
 }

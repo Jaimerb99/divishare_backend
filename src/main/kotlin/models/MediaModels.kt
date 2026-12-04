@@ -1,13 +1,11 @@
 package com.jrb.models
 
-import com.jrb.utils.Constants
 import kotlinx.serialization.Serializable
 
 @Serializable
 data class UploadReceiptImageRequest(
     val expenseId: String,
-    val base64Image: String,
-    val folder: String = Constants.CloudinaryConfig.FOLDER_RECEIPTS
+    val base64Image: String
 )
 
 @Serializable
