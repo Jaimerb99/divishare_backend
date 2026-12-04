@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "d45ae2ca-7c02-4dc8-b2e8-09856e724937",
     "name": "DiviShare API (Cloud)",
-    "description": "Run order: Users > Register, Login. Then Groups > Create group, then Expenses / Settlements / Media / Activity logs. Login saves `token`, `refreshToken` and `userId`; every protected request uses {{token}} automatically. `baseUrl` points to `{{baseUrlCloud}}` by default; set its value to `{{baseUrlLocal}}` to test against the local server.",
+    "description": "Run order: Users > Register, Login. Then Groups > Create group, then Expenses / Settlements / Media / Activity logs. Login saves `token`, `refreshToken` and `userId`; every protected request uses {{token}} automatically. `baseUrl` points to `{{baseUrlCloud}}` by default; set its value to `{{baseUrlLocal}}` to test against the local server. Invitations: Create invitation saves `invitationCode`. To try Preview invitation / Join group / Join group claiming a ghost member, log in as a second user (change `email` and `phone`, Register and Login) and run them with that user's token. Group > Get balance and Leave group work with the current group.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     "_exporter_id": "27243757"
   },
@@ -36,7 +36,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"{{email}}\",\n  \"name\": \"{{name}}\",\n  \"password\": \"{{password}}\"\n}",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"name\": \"{{name}}\",\n  \"password\": \"{{password}}\",\n  \"phone\": \"{{phone}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -52,7 +52,8 @@
                 "users",
                 "register"
               ]
-            }
+            },
+            "description": "The phone is optional, must be in international format (+34600000001) and is unique: change `phone` (or remove the field) to register another user. The password needs 8 to 72 characters with an uppercase letter, a lowercase letter, a number and a special character."
           },
           "response": []
         },
@@ -186,7 +187,51 @@
                 "me"
               ]
             },
-            "description": "Returns id, email and name of the authenticated user (read from the JWT)."
+            "description": "Returns id, email, name and the optional phone, avatarUrl, birthDate and gender of the authenticated user."
+          },
+          "response": []
+        },
+        {
+          "name": "Update my profile",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Profile updated (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"{{newName}}\",\n  \"phone\": \"{{phone}}\",\n  \"birthDate\": \"{{birthDate}}\",\n  \"gender\": \"{{gender}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/users/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me"
+              ]
+            },
+            "description": "Replaces name, phone, birthDate and gender (a field that is missing is cleared). The email cannot be changed. If the name changes, the members of the user that showed the account name follow it in every group. Gender: MALE, FEMALE, OTHER or PREFER_NOT_TO_SAY."
           },
           "response": []
         },
@@ -426,7 +471,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"id\": \"{{groupId}}\",\n  \"name\": \"{{groupName}}\",\n  \"currency\": \"{{currency}}\",\n  \"icon\": \"{{groupIcon}}\",\n  \"createdAt\": {{now}},\n  \"initialMembers\": [\n    { \"userId\": null, \"name\": \"Bob (ghost user)\" }\n  ]\n}",
+              "raw": "{\n  \"id\": \"{{groupId}}\",\n  \"name\": \"{{groupName}}\",\n  \"currency\": \"{{currency}}\",\n  \"icon\": \"{{groupIcon}}\",\n  \"createdAt\": {{now}},\n  \"initialMembers\": [\n    { \"userId\": null, \"name\": \"Bob\" }\n  ]\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -547,7 +592,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"members\": [\n    { \"userId\": null, \"name\": \"Carol (ghost user)\" }\n  ]\n}",
+              "raw": "{\n  \"members\": [\n    { \"userId\": null, \"name\": \"Carol\" }\n  ]\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -597,6 +642,269 @@
                 "{{extraMemberId}}"
               ]
             }
+          },
+          "response": []
+        },
+        {
+          "name": "Create invitation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Invitation created (201)', () => pm.response.to.have.status(201));",
+                  "if (pm.response.code === 201) pm.collectionVariables.set('invitationCode', pm.response.json().code);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"maxUses\": {{maxUses}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/groups/{{groupId}}/invitation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "groups",
+                "{{groupId}}",
+                "invitation"
+              ]
+            },
+            "description": "The code is valid for 12 hours and admits `maxUses` people (1 to 12). Creating a new one replaces the previous code, which stops working. Saves the code in `invitationCode`."
+          },
+          "response": []
+        },
+        {
+          "name": "Get live invitation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/groups/{{groupId}}/invitation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "groups",
+                "{{groupId}}",
+                "invitation"
+              ]
+            },
+            "description": "The live invitation of the group (code, expiresAt, maxUses, uses). 404 if there is none or it expired."
+          },
+          "response": []
+        },
+        {
+          "name": "Preview invitation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) {",
+                  "  const claimable = pm.response.json().claimableMembers || [];",
+                  "  if (claimable.length) pm.collectionVariables.set('ghostMemberId', claimable[0].id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/groups/join/{{invitationCode}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "groups",
+                "join",
+                "{{invitationCode}}"
+              ]
+            },
+            "description": "Run it logged in as ANOTHER user. Shows the group and the ghost members that can be claimed, without using the code. Saves the first claimable member in `ghostMemberId`."
+          },
+          "response": []
+        },
+        {
+          "name": "Join group",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Joined (200)', () => pm.response.to.have.status(200));",
+                  "if (pm.response.code === 200) pm.collectionVariables.set('groupId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{invitationCode}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/groups/join",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "groups",
+                "join"
+              ]
+            },
+            "description": "Run it logged in as ANOTHER user: change `email` and `phone`, Register and Login, then call this. The user enters as a new member with the account name. The code is used up only when the join succeeds."
+          },
+          "response": []
+        },
+        {
+          "name": "Join group claiming a ghost member",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Joined (200)', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{invitationCode}}\",\n  \"claimMemberId\": \"{{ghostMemberId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/groups/join",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "groups",
+                "join"
+              ]
+            },
+            "description": "Same as Join group, but the user takes over a ghost member of the group with all its expenses. The member is then shown as `Account name (Previous name)`. Use it instead of Join group, with a user that is not in the group yet."
+          },
+          "response": []
+        },
+        {
+          "name": "Leave group",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/groups/{{groupId}}/leave",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "groups",
+                "{{groupId}}",
+                "leave"
+              ]
+            },
+            "description": "The caller leaves and stays in the group as a former (ghost) member with the same name and records. 409 if they are the only registered member left."
+          },
+          "response": []
+        },
+        {
+          "name": "Get balance",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/groups/{{groupId}}/balance",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "groups",
+                "{{groupId}}",
+                "balance"
+              ]
+            },
+            "description": "Net balance of every member (positive: the group owes them) and the suggested transfers that settle the group. Create expenses and settlements first to see numbers."
           },
           "response": []
         }
@@ -1360,6 +1668,30 @@
     {
       "key": "now",
       "value": ""
+    },
+    {
+      "key": "phone",
+      "value": "+34600000001"
+    },
+    {
+      "key": "maxUses",
+      "value": "3"
+    },
+    {
+      "key": "invitationCode",
+      "value": ""
+    },
+    {
+      "key": "newName",
+      "value": "Test User Renamed"
+    },
+    {
+      "key": "birthDate",
+      "value": "1990-05-17"
+    },
+    {
+      "key": "gender",
+      "value": "PREFER_NOT_TO_SAY"
     }
   ]
 }

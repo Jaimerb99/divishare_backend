@@ -4,6 +4,7 @@ import com.jrb.utils.rethrowIfExpected
 import com.jrb.utils.rejectNotFound
 import com.jrb.utils.RequestValidation.toUuidOrReject
 import com.jrb.utils.RequestValidation
+import com.jrb.db.GroupInvitationsTable
 import com.jrb.db.GroupMembersTable
 import com.jrb.db.GroupsTable
 import com.jrb.db.UsersTable
@@ -13,6 +14,11 @@ import com.jrb.models.CreateGroupRequest
 import com.jrb.models.CreateMemberRequest
 import com.jrb.models.GroupDto
 import com.jrb.models.GroupMemberDto
+import com.jrb.models.ClaimableMemberDto
+import com.jrb.models.CreateInvitationRequest
+import com.jrb.models.InvitationDto
+import com.jrb.models.InvitationPreviewDto
+import com.jrb.models.JoinGroupRequest
 import com.jrb.models.UpdateGroupRequest
 import com.jrb.utils.AppLogger
 import com.jrb.utils.AuditUtils
@@ -20,11 +26,17 @@ import com.jrb.utils.Constants
 import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.SecurityUtils
+import com.jrb.utils.rejectBadRequest
+import com.jrb.utils.rejectConflict
 import org.jetbrains.exposed.sql.ResultRow
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
 import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.deleteWhere
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.select
 import org.jetbrains.exposed.sql.update
+import java.security.SecureRandom
 import java.util.UUID
 
 class GroupService {
@@ -138,10 +150,12 @@ class GroupService {
                         condition
                     }
 
-                val membersByGroup = allMembersRows.groupBy { it[GroupMembersTable.groupId] }
+                val allMembers = allMembersRows.toList()
+                val avatars = avatarUrlsByUser(allMembers)
+                val membersByGroup = allMembers.groupBy { it[GroupMembersTable.groupId] }
 
                 groupsRows.map { groupRow ->
-                    val members = membersByGroup[groupRow[GroupsTable.id]].orEmpty().map { it.toMemberDto() }
+                    val members = membersByGroup[groupRow[GroupsTable.id]].orEmpty().map { it.toMemberDto(avatars) }
                     groupRow.toGroupDto(members)
                 }
             }
@@ -182,11 +196,7 @@ class GroupService {
 
                 AppLogger.info(tag, Constants.Logging.LogMessages.GROUP_UPDATE_SUCCESS.format(targetGroupId))
 
-                val members = GroupMembersTable
-                    .select { (GroupMembersTable.groupId eq targetGroupId) and GroupMembersTable.deletedAt.isNull() }
-                    .map { it.toMemberDto() }
-
-                GroupsTable.select { GroupsTable.id eq targetGroupId }.single().toGroupDto(members)
+                loadGroupDto(targetGroupId)
             }
         } catch (e: Exception) {
             e.rethrowIfExpected()
@@ -225,7 +235,7 @@ class GroupService {
                         groupId = targetGroupId,
                         userId = authenticatedUserId,
                         entityType = Constants.Audit.ENTITY_MEMBER,
-                        entityId = memberId,
+                        entityId = UUID.fromString(dto.id),
                         action = Constants.Audit.ACTION_JOIN,
                         timestamp = now
                     )
@@ -280,12 +290,303 @@ class GroupService {
         }
     }
 
-    private fun ResultRow.toMemberDto() = GroupMemberDto(
+    // The user stops being a member but stays in the group as a former member with the same name and
+    // records, so the balances of the others do not change.
+    suspend fun leaveGroup(authenticatedUserId: UUID, targetGroupId: UUID): Boolean {
+        return try {
+            dbQuery {
+                SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+                val now = System.currentTimeMillis()
+
+                val registeredMembers = GroupMembersTable.select {
+                    (GroupMembersTable.groupId eq targetGroupId) and
+                            GroupMembersTable.userId.isNotNull() and
+                            GroupMembersTable.deletedAt.isNull()
+                }.count()
+                if (registeredMembers <= 1) {
+                    rejectConflict(Constants.Messages.LAST_MEMBER_CANNOT_LEAVE)
+                }
+
+                val memberId = GroupMembersTable.select {
+                    (GroupMembersTable.groupId eq targetGroupId) and
+                            (GroupMembersTable.userId eq authenticatedUserId) and
+                            GroupMembersTable.deletedAt.isNull()
+                }.single()[GroupMembersTable.id]
+
+                GroupMembersTable.update({ GroupMembersTable.id eq memberId }) {
+                    it[userId] = null
+                    it[updatedAt] = now
+                }
+                touchGroup(targetGroupId, now)
+
+                AuditUtils.logAction(
+                    groupId = targetGroupId,
+                    userId = authenticatedUserId,
+                    entityType = Constants.Audit.ENTITY_MEMBER,
+                    entityId = memberId,
+                    action = Constants.Audit.ACTION_LEAVE,
+                    timestamp = now
+                )
+                AppLogger.info(tag, Constants.Logging.LogMessages.GROUP_LEAVE_SUCCESS.format(authenticatedUserId, targetGroupId))
+                true
+            }
+        } catch (e: Exception) {
+            e.rethrowIfExpected()
+            AppLogger.error(tag, Constants.Logging.LogMessages.GROUP_LEAVE_ERROR.format(authenticatedUserId, targetGroupId), e)
+            false
+        }
+    }
+
+    suspend fun createInvitation(authenticatedUserId: UUID, targetGroupId: UUID, request: CreateInvitationRequest): InvitationDto? {
+        if (request.maxUses !in 1..Constants.Invitations.MAX_USES_LIMIT) {
+            rejectBadRequest(Constants.Messages.INVALID_MAX_USES)
+        }
+
+        return try {
+            dbQuery {
+                SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+                val now = System.currentTimeMillis()
+
+                // Only one live invitation per group: the new code replaces the previous one
+                GroupInvitationsTable.deleteWhere { GroupInvitationsTable.groupId eq targetGroupId }
+
+                var code = generateInvitationCode()
+                while (GroupInvitationsTable.select { GroupInvitationsTable.code eq code }.count() > 0) {
+                    code = generateInvitationCode()
+                }
+
+                val expiresAt = now + Constants.Invitations.TTL_MS
+                GroupInvitationsTable.insert {
+                    it[this.groupId] = targetGroupId
+                    it[this.code] = code
+                    it[createdById] = authenticatedUserId
+                    it[this.expiresAt] = expiresAt
+                    it[maxUses] = request.maxUses
+                }
+
+                InvitationDto(code = code, expiresAt = expiresAt, maxUses = request.maxUses, uses = 0)
+            }
+        } catch (e: Exception) {
+            e.rethrowIfExpected()
+            AppLogger.error(tag, Constants.Logging.LogMessages.INVITATION_CREATE_ERROR.format(targetGroupId), e)
+            null
+        }
+    }
+
+    // The live invitation of the group, so its creator can share it again or knows that a new one replaces it
+    suspend fun getInvitation(authenticatedUserId: UUID, targetGroupId: UUID): InvitationDto? {
+        return try {
+            dbQuery {
+                SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+
+                val invitation = GroupInvitationsTable
+                    .select {
+                        (GroupInvitationsTable.groupId eq targetGroupId) and
+                                (GroupInvitationsTable.expiresAt greaterEq System.currentTimeMillis())
+                    }
+                    .singleOrNull() ?: rejectNotFound(Constants.Messages.INVITATION_NOT_FOUND)
+
+                InvitationDto(
+                    code = invitation[GroupInvitationsTable.code],
+                    expiresAt = invitation[GroupInvitationsTable.expiresAt],
+                    maxUses = invitation[GroupInvitationsTable.maxUses],
+                    uses = invitation[GroupInvitationsTable.uses]
+                )
+            }
+        } catch (e: Exception) {
+            e.rethrowIfExpected()
+            AppLogger.error(tag, Constants.Logging.LogMessages.INVITATION_PREVIEW_ERROR, e)
+            null
+        }
+    }
+
+    // Lets the app show the group and the members that can be claimed before the user decides to join
+    suspend fun previewInvitation(rawCode: String): InvitationPreviewDto? {
+        return try {
+            dbQuery {
+                val groupId = requireLiveInvitation(rawCode, System.currentTimeMillis())[GroupInvitationsTable.groupId]
+                val group = GroupsTable.select { GroupsTable.id eq groupId }.single()
+                val members = GroupMembersTable
+                    .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
+                    .toList()
+
+                InvitationPreviewDto(
+                    groupId = groupId.toString(),
+                    groupName = group[GroupsTable.name],
+                    icon = group[GroupsTable.icon],
+                    memberCount = members.size,
+                    claimableMembers = members
+                        .filter { it[GroupMembersTable.userId] == null && !it[GroupMembersTable.accountDeleted] }
+                        .map { ClaimableMemberDto(it[GroupMembersTable.id].toString(), it[GroupMembersTable.name]) }
+                )
+            }
+        } catch (e: Exception) {
+            e.rethrowIfExpected()
+            AppLogger.error(tag, Constants.Logging.LogMessages.INVITATION_PREVIEW_ERROR, e)
+            null
+        }
+    }
+
+    suspend fun joinGroup(authenticatedUserId: UUID, request: JoinGroupRequest): GroupDto? {
+        return try {
+            dbQuery {
+                val now = System.currentTimeMillis()
+                val invitation = requireLiveInvitation(request.code, now)
+                val targetGroupId = invitation[GroupInvitationsTable.groupId]
+
+                val alreadyMember = GroupMembersTable.select {
+                    (GroupMembersTable.groupId eq targetGroupId) and
+                            (GroupMembersTable.userId eq authenticatedUserId) and
+                            GroupMembersTable.deletedAt.isNull()
+                }.count() > 0
+                if (alreadyMember) {
+                    throw DuplicateEntityException(DuplicateErrorCode.USER_ALREADY_IN_GROUP)
+                }
+
+                // The use is counted only when the join is going to happen, and the condition keeps
+                // concurrent joins from going past the limit. A later failure rolls the count back.
+                val countedRows = GroupInvitationsTable.update({
+                    (GroupInvitationsTable.id eq invitation[GroupInvitationsTable.id]) and
+                            (GroupInvitationsTable.uses less GroupInvitationsTable.maxUses)
+                }) {
+                    it[uses] = uses + 1
+                }
+                if (countedRows == 0) {
+                    rejectNotFound(Constants.Messages.INVITATION_NOT_FOUND)
+                }
+
+                val userName = UsersTable.select { UsersTable.id eq authenticatedUserId }.single()[UsersTable.name]
+                val memberId = if (request.claimMemberId != null) {
+                    claimGhostMember(targetGroupId, request.claimMemberId, authenticatedUserId, userName, now)
+                } else {
+                    val member = insertMemberAndGetDto(
+                        targetGroupId,
+                        CreateMemberRequest(userId = authenticatedUserId.toString(), name = userName),
+                        now
+                    )
+                    UUID.fromString(member.id)
+                }
+                touchGroup(targetGroupId, now)
+
+                AuditUtils.logAction(
+                    groupId = targetGroupId,
+                    userId = authenticatedUserId,
+                    entityType = Constants.Audit.ENTITY_MEMBER,
+                    entityId = memberId,
+                    action = Constants.Audit.ACTION_JOIN,
+                    timestamp = now
+                )
+                AppLogger.info(tag, Constants.Logging.LogMessages.GROUP_JOIN_SUCCESS.format(authenticatedUserId, targetGroupId))
+
+                loadGroupDto(targetGroupId)
+            }
+        } catch (e: Exception) {
+            e.rethrowIfExpected()
+            AppLogger.error(tag, Constants.Logging.LogMessages.GROUP_JOIN_ERROR.format(authenticatedUserId), e)
+            null
+        }
+    }
+
+    // An unknown, expired, replaced or used-up code is answered the same way, so codes cannot be probed.
+    // MUST be called inside a dbQuery block.
+    private fun requireLiveInvitation(rawCode: String, now: Long): ResultRow {
+        val code = normalizeInvitationCode(rawCode)
+        val invitation = GroupInvitationsTable
+            .select {
+                (GroupInvitationsTable.code eq code) and
+                        (GroupInvitationsTable.expiresAt greaterEq now) and
+                        (GroupInvitationsTable.uses less GroupInvitationsTable.maxUses)
+            }
+            .singleOrNull() ?: rejectNotFound(Constants.Messages.INVITATION_NOT_FOUND)
+
+        val groupIsActive = GroupsTable
+            .select { (GroupsTable.id eq invitation[GroupInvitationsTable.groupId]) and GroupsTable.deletedAt.isNull() }
+            .count() > 0
+        if (!groupIsActive) {
+            rejectNotFound(Constants.Messages.INVITATION_NOT_FOUND)
+        }
+        return invitation
+    }
+
+    // The user becomes an existing ghost member (an unregistered participant or someone who left), which keeps
+    // its name and all its expenses and settlements.
+    private fun claimGhostMember(groupId: UUID, rawMemberId: String, claimingUserId: UUID, accountName: String, now: Long): UUID {
+        val memberId = rawMemberId.toUuidOrReject(Constants.Messages.ERROR_BAD_REQUEST)
+
+        val ghost = GroupMembersTable.select {
+            (GroupMembersTable.id eq memberId) and
+                    (GroupMembersTable.groupId eq groupId) and
+                    GroupMembersTable.userId.isNull() and
+                    GroupMembersTable.deletedAt.isNull() and
+                    (GroupMembersTable.accountDeleted eq false)
+        }.singleOrNull() ?: rejectNotFound(Constants.Messages.MEMBER_NOT_FOUND)
+        val claimedName = nameAfterClaim(accountName, ghost[GroupMembersTable.name])
+
+        // A member removed earlier keeps the row and the unique slot of this user in the group: detach it first
+        GroupMembersTable.update({
+            (GroupMembersTable.groupId eq groupId) and
+                    (GroupMembersTable.userId eq claimingUserId) and
+                    GroupMembersTable.deletedAt.isNotNull()
+        }) {
+            it[GroupMembersTable.userId] = null
+        }
+
+        GroupMembersTable.update({ GroupMembersTable.id eq memberId }) {
+            it[GroupMembersTable.userId] = claimingUserId
+            it[name] = claimedName
+            it[updatedAt] = now
+        }
+        return memberId
+    }
+
+    // The group knew this member by another name: it stays in parentheses so nobody gets confused
+    private fun nameAfterClaim(accountName: String, previousName: String): String {
+        if (accountName.equals(previousName, ignoreCase = true)) return accountName
+        val combined = "$accountName ($previousName)"
+        return if (combined.length <= Constants.Validation.MEMBER_NAME_MAX_LENGTH) combined else accountName
+    }
+
+    private fun generateInvitationCode(): String {
+        val random = SecureRandom()
+        val alphabet = Constants.Invitations.CODE_ALPHABET
+        return buildString {
+            repeat(Constants.Invitations.CODE_LENGTH) { append(alphabet[random.nextInt(alphabet.length)]) }
+        }
+    }
+
+    // Users may type the code in lower case or with separators
+    private fun normalizeInvitationCode(rawCode: String): String =
+        rawCode.uppercase().filter { it.isLetterOrDigit() }
+
+    // Clients sync groups incrementally through updatedAt, so any change to the members touches the group too
+    private fun touchGroup(groupId: UUID, now: Long) {
+        GroupsTable.update({ GroupsTable.id eq groupId }) { it[updatedAt] = now }
+    }
+
+    private fun loadGroupDto(groupId: UUID): GroupDto {
+        val memberRows = GroupMembersTable
+            .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
+            .toList()
+        val avatars = avatarUrlsByUser(memberRows)
+        return GroupsTable.select { GroupsTable.id eq groupId }.single()
+            .toGroupDto(memberRows.map { it.toMemberDto(avatars) })
+    }
+
+    private fun avatarUrlsByUser(memberRows: List<ResultRow>): Map<UUID, String> {
+        val userIds = memberRows.mapNotNull { it[GroupMembersTable.userId] }.distinct()
+        if (userIds.isEmpty()) return emptyMap()
+        return UsersTable
+            .select { (UsersTable.id inList userIds) and UsersTable.avatarUrl.isNotNull() }
+            .associate { it[UsersTable.id] to it[UsersTable.avatarUrl].orEmpty() }
+    }
+
+    private fun ResultRow.toMemberDto(avatars: Map<UUID, String> = emptyMap()) = GroupMemberDto(
         id = this[GroupMembersTable.id].toString(),
         groupId = this[GroupMembersTable.groupId].toString(),
         userId = this[GroupMembersTable.userId]?.toString(),
         name = this[GroupMembersTable.name],
         accountDeleted = this[GroupMembersTable.accountDeleted],
+        avatarUrl = this[GroupMembersTable.userId]?.let { avatars[it] },
         updatedAt = this[GroupMembersTable.updatedAt],
         deletedAt = this[GroupMembersTable.deletedAt]
     )
@@ -302,40 +603,55 @@ class GroupService {
         members = members
     )
 
+    // A user who was removed earlier gets the old member back, so their previous records stay linked to them
     private fun insertMemberAndGetDto(
         groupId: UUID,
         memberReq: CreateMemberRequest,
         now: Long,
         memberId: UUID = UUID.randomUUID()
     ): GroupMemberDto {
-        RequestValidation.requireValidName(
+        RequestValidation.requireValidPersonName(
             memberReq.name, Constants.Validation.MEMBER_NAME_MAX_LENGTH, Constants.Messages.INVALID_MEMBER_NAME
         )
 
         val userUuid = memberReq.userId?.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
 
-        if (userUuid != null) {
-            val userExists = UsersTable.select {
-                (UsersTable.id eq userUuid) and UsersTable.deletedAt.isNull()
-            }.count() > 0
-            if (!userExists) {
-                rejectNotFound(Constants.Messages.USER_NOT_FOUND)
+        val userRow = userUuid?.let { id ->
+            UsersTable.select { (UsersTable.id eq id) and UsersTable.deletedAt.isNull() }.singleOrNull()
+                ?: rejectNotFound(Constants.Messages.USER_NOT_FOUND)
+        }
+
+        val removedMember = userUuid?.let { id ->
+            GroupMembersTable.select {
+                (GroupMembersTable.groupId eq groupId) and
+                        (GroupMembersTable.userId eq id) and
+                        GroupMembersTable.deletedAt.isNotNull()
+            }.singleOrNull()
+        }
+        val effectiveId = removedMember?.get(GroupMembersTable.id) ?: memberId
+
+        if (removedMember != null) {
+            GroupMembersTable.update({ GroupMembersTable.id eq effectiveId }) {
+                it[name] = memberReq.name
+                it[updatedAt] = now
+                it[deletedAt] = null
+            }
+        } else {
+            GroupMembersTable.insert {
+                it[id] = effectiveId
+                it[this.groupId] = groupId
+                it[userId] = userUuid
+                it[name] = memberReq.name
+                it[updatedAt] = now
             }
         }
 
-        GroupMembersTable.insert {
-            it[id] = memberId
-            it[this.groupId] = groupId
-            it[userId] = userUuid
-            it[name] = memberReq.name
-            it[updatedAt] = now
-        }
-
         return GroupMemberDto(
-            id = memberId.toString(),
+            id = effectiveId.toString(),
             groupId = groupId.toString(),
             userId = memberReq.userId,
             name = memberReq.name,
+            avatarUrl = userRow?.get(UsersTable.avatarUrl),
             updatedAt = now
         )
     }

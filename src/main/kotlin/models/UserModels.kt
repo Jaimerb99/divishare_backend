@@ -1,6 +1,7 @@
 package com.jrb.models
 
 import com.jrb.utils.CredentialPolicy
+import com.jrb.utils.ProfilePolicy
 import kotlinx.serialization.Serializable
 
 // What client sends
@@ -8,7 +9,8 @@ import kotlinx.serialization.Serializable
 data class RegisterRequest(
     val email: String,
     val name: String,
-    val password: String
+    val password: String,
+    val phone: String? = null // International format, e.g. +34666666666
 )
 
 // Public profile of the authenticated user
@@ -16,7 +18,20 @@ data class RegisterRequest(
 data class UserDto(
     val id: String,
     val email: String,
-    val name: String
+    val name: String,
+    val phone: String? = null,
+    val avatarUrl: String? = null,
+    val birthDate: String? = null, // ISO yyyy-MM-dd
+    val gender: String? = null // MALE, FEMALE, OTHER or PREFER_NOT_TO_SAY
+)
+
+// Replaces the editable profile data: a null field clears the stored value. The email is not editable.
+@Serializable
+data class UpdateProfileRequest(
+    val name: String,
+    val phone: String? = null,
+    val birthDate: String? = null,
+    val gender: String? = null
 )
 
 // Server response
@@ -84,7 +99,17 @@ sealed class LoginResult {
 }
 
 // Emails are compared in lower case, so every request that carries one is normalized on arrival
-fun RegisterRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email), name = name.trim())
+fun RegisterRequest.normalized() = copy(
+    email = CredentialPolicy.normalizeEmail(email),
+    name = name.trim(),
+    phone = ProfilePolicy.normalizePhone(phone)
+)
+fun UpdateProfileRequest.normalized() = copy(
+    name = name.trim(),
+    phone = ProfilePolicy.normalizePhone(phone),
+    birthDate = ProfilePolicy.normalizeText(birthDate),
+    gender = ProfilePolicy.normalizeGender(gender)
+)
 fun LoginRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email))
 fun RefreshTokenRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email))
 fun RecoverPasswordRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email))

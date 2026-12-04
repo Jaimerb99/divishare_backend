@@ -1,22 +1,31 @@
 package com.jrb.services
 
+import com.jrb.db.GroupMembersTable
+import com.jrb.db.GroupsTable
 import com.jrb.db.RefreshTokensTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
 import com.jrb.db.UsersTable
 import com.jrb.models.LoginRequest
 import com.jrb.models.LoginResult
 import com.jrb.models.RegisterRequest
+import com.jrb.models.UpdateProfileRequest
 import com.jrb.models.UserDto
 import com.jrb.models.ResetPasswordRequest
 import com.jrb.utils.AppLanguage
 import com.jrb.utils.AccountPolicy
 import com.jrb.utils.CredentialPolicy
+import com.jrb.utils.DuplicateEntityException
+import com.jrb.utils.DuplicateErrorCode
+import com.jrb.utils.ProfilePolicy
+import com.jrb.utils.rejectNotFound
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import com.jrb.utils.TokenManager
 import com.jrb.utils.rejectTooManyRequests
 import com.jrb.utils.rethrowIfExpected
+import org.jetbrains.exposed.sql.Op
 import org.jetbrains.exposed.sql.ResultRow
+import org.jetbrains.exposed.sql.SqlExpressionBuilder
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
 import org.jetbrains.exposed.sql.and
@@ -39,7 +48,7 @@ class UserService {
     // ==========================================
 
     suspend fun registerUser(request: RegisterRequest): Boolean {
-        CredentialPolicy.requireValidRegistration(request.email, request.name, request.password)
+        CredentialPolicy.requireValidRegistration(request.email, request.name, request.password, request.phone)
 
         return try {
             dbQuery {
@@ -52,12 +61,17 @@ class UserService {
                     return@dbQuery false
                 }
 
+                if (request.phone != null && isPhoneTaken(request.phone)) {
+                    throw DuplicateEntityException(DuplicateErrorCode.PHONE_ALREADY_EXISTS)
+                }
+
                 val hashedPassword = BCrypt.hashpw(request.password, BCrypt.gensalt())
 
                 val insertStatement = UsersTable.insert {
                     it[email] = request.email
                     it[passwordHash] = hashedPassword
                     it[name] = request.name
+                    it[phone] = request.phone
                     it[authProvider] = Constants.Auth.PROVIDER_LOCAL
                 }
 
@@ -68,6 +82,7 @@ class UserService {
                 isSuccess
             }
         } catch (e: Exception) {
+            e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.REGISTRATION_ERROR.format(request.email), e)
             false
         }
@@ -354,8 +369,86 @@ class UserService {
         UsersTable
             .select { (UsersTable.id eq userId) and UsersTable.deletedAt.isNull() }
             .singleOrNull()
-            ?.let { UserDto(id = it[UsersTable.id].toString(), email = it[UsersTable.email], name = it[UsersTable.name]) }
+            ?.toUserDto()
     }
+
+    suspend fun updateProfile(userId: UUID, request: UpdateProfileRequest): UserDto? {
+        ProfilePolicy.requireValidProfile(request.name, request.phone, request.birthDate, request.gender)
+
+        return try {
+            dbQuery {
+                if (request.phone != null && isPhoneTaken(request.phone, exceptUserId = userId)) {
+                    throw DuplicateEntityException(DuplicateErrorCode.PHONE_ALREADY_EXISTS)
+                }
+
+                val previousName = UsersTable.select { UsersTable.id eq userId }.singleOrNull()?.get(UsersTable.name)
+                    ?: rejectNotFound(Constants.Messages.USER_NOT_FOUND)
+
+                val updatedRows = UsersTable.update({ (UsersTable.id eq userId) and UsersTable.deletedAt.isNull() }) {
+                    it[name] = request.name
+                    it[phone] = request.phone
+                    it[birthDate] = request.birthDate
+                    it[gender] = request.gender
+                }
+                if (updatedRows == 0) rejectNotFound(Constants.Messages.USER_NOT_FOUND)
+
+                if (previousName != request.name) {
+                    renameMembers(userId, previousName, request.name)
+                }
+
+                UsersTable.select { UsersTable.id eq userId }.single().toUserDto()
+            }
+        } catch (e: Exception) {
+            e.rethrowIfExpected()
+            AppLogger.error(tag, Constants.Logging.LogMessages.PROFILE_UPDATE_ERROR.format(userId), e)
+            null
+        }
+    }
+
+    suspend fun updateAvatarUrl(userId: UUID, avatarUrl: String?) {
+        dbQuery {
+            UsersTable.update({ UsersTable.id eq userId }) { it[UsersTable.avatarUrl] = avatarUrl }
+        }
+    }
+
+    // The members of the user that were showing the account name follow the new one. Members with another name
+    // (a nickname, or "Name (Previous)" after claiming a ghost member) are left as the group knows them.
+    // MUST be called inside a dbQuery block.
+    private fun renameMembers(userId: UUID, previousName: String, newName: String) {
+        val now = System.currentTimeMillis()
+        val followingAccountName: SqlExpressionBuilder.() -> Op<Boolean> = {
+            (GroupMembersTable.userId eq userId) and
+                    GroupMembersTable.deletedAt.isNull() and
+                    (GroupMembersTable.name eq previousName)
+        }
+
+        val groupIds = GroupMembersTable.select(followingAccountName).map { it[GroupMembersTable.groupId] }.distinct()
+        if (groupIds.isEmpty()) return
+
+        GroupMembersTable.update(followingAccountName) {
+            it[GroupMembersTable.name] = newName
+            it[updatedAt] = now
+        }
+        // Clients sync groups incrementally through updatedAt
+        GroupsTable.update({ GroupsTable.id inList groupIds }) { it[updatedAt] = now }
+    }
+
+    // MUST be called inside a dbQuery block
+    private fun isPhoneTaken(phone: String, exceptUserId: UUID? = null): Boolean =
+        UsersTable.select {
+            val taken = UsersTable.phone eq phone
+            if (exceptUserId != null) taken and (UsersTable.id neq exceptUserId) else taken
+        }.count() > 0
+
+    private fun ResultRow.toUserDto() = UserDto(
+        id = this[UsersTable.id].toString(),
+        email = this[UsersTable.email],
+        name = this[UsersTable.name],
+        phone = this[UsersTable.phone],
+        avatarUrl = this[UsersTable.avatarUrl],
+        birthDate = this[UsersTable.birthDate],
+        gender = this[UsersTable.gender]
+    )
 
     suspend fun getUserIdByEmail(email: String): String? {
         return try {

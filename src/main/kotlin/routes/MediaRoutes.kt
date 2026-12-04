@@ -2,6 +2,7 @@ package com.jrb.routes
 
 import com.jrb.models.GenericResponse
 import com.jrb.models.UploadAvatarRequest
+import com.jrb.services.UserService
 import com.jrb.models.UploadReceiptImageRequest
 import com.jrb.models.UploadResponse
 import com.jrb.services.MediaService
@@ -25,7 +26,7 @@ import io.ktor.server.routing.route
 
 private const val MEDIA_TAG = "MediaRoutes"
 
-fun Route.mediaRoutes(mediaService: MediaService) {
+fun Route.mediaRoutes(mediaService: MediaService, userService: UserService) {
 
     authenticate(Constants.Security.AUTH_JWT_NAME) {
 
@@ -66,7 +67,9 @@ fun Route.mediaRoutes(mediaService: MediaService) {
                 val request = call.receiveOrBadRequest<UploadAvatarRequest>() ?: return@post
 
                 val fileBytes = ImageValidation.decodeOrReject(request.base64Image)
-                call.respondUpload(mediaService, fileBytes, Constants.CloudinaryConfig.FOLDER_AVATARS, userId.toString())
+                call.respondUpload(mediaService, fileBytes, Constants.CloudinaryConfig.FOLDER_AVATARS, userId.toString()) { url ->
+                    userService.updateAvatarUrl(userId, url)
+                }
             }
 
             get("/avatar/{targetUserId}") {
@@ -99,12 +102,14 @@ private suspend fun ApplicationCall.respondUpload(
     mediaService: MediaService,
     fileBytes: ByteArray,
     folder: String,
-    publicId: String
+    publicId: String,
+    onUploaded: suspend (imageUrl: String) -> Unit = {}
 ) {
     val lang = getLanguage()
     val imageUrl = mediaService.uploadImage(fileBytes = fileBytes, folder = folder, publicId = publicId)
 
     if (imageUrl != null) {
+        onUploaded(imageUrl)
         respond(
             HttpStatusCode.OK,
             UploadResponse(

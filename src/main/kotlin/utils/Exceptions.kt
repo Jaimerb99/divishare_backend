@@ -7,7 +7,8 @@ enum class DuplicateErrorCode {
     SPLIT_ID_ALREADY_EXISTS,
     GROUP_ID_ALREADY_EXISTS,
     SETTLEMENT_ID_ALREADY_EXISTS,
-    USER_ALREADY_IN_GROUP
+    USER_ALREADY_IN_GROUP,
+    PHONE_ALREADY_EXISTS
 }
 
 class DuplicateEntityException(val errorCode: DuplicateErrorCode, message: String = errorCode.name) : Exception(message)
@@ -20,6 +21,9 @@ fun rejectBadRequest(messageKey: String = Constants.Messages.INVALID_REQUEST_BOD
 
 fun rejectNotFound(messageKey: String): Nothing =
     throw RequestRejectedException(HttpStatusCode.NotFound, messageKey)
+
+fun rejectConflict(messageKey: String): Nothing =
+    throw RequestRejectedException(HttpStatusCode.Conflict, messageKey)
 
 fun rejectTooManyRequests(messageKey: String): Nothing =
     throw RequestRejectedException(HttpStatusCode.TooManyRequests, messageKey)

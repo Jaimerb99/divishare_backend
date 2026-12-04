@@ -8,6 +8,7 @@
     import com.jrb.models.RefreshTokenRequest
     import com.jrb.models.RegisterRequest
     import com.jrb.models.RecoverPasswordRequest
+    import com.jrb.models.UpdateProfileRequest
     import com.jrb.models.VerifyPinRequest
     import com.jrb.models.normalized
     import com.jrb.models.ResetPasswordRequest
@@ -269,6 +270,27 @@
                             GenericResponse(
                                 success = false,
                                 message = Messages.get(Constants.Messages.UNAUTHORIZED_ACCESS, lang)
+                            )
+                        )
+                    }
+                }
+
+                put("/me") {
+                    val lang = call.getLanguage()
+                    val userId = call.principal<JWTPrincipal>()
+                        ?.payload?.getClaim(Constants.Security.CLAIM_USER_ID)?.asString()
+                        ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                    val request = call.receive<UpdateProfileRequest>().normalized()
+                    val updated = userId?.let { userService.updateProfile(it, request) }
+
+                    if (updated != null) {
+                        call.respond(HttpStatusCode.OK, updated)
+                    } else {
+                        call.respond(
+                            HttpStatusCode.InternalServerError,
+                            GenericResponse(
+                                success = false,
+                                message = Messages.get(Constants.Messages.PROFILE_UPDATE_FAILED, lang)
                             )
                         )
                     }

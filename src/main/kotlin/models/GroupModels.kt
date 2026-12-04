@@ -28,6 +28,7 @@ data class GroupMemberDto(
     val userId: String?, // Null if it's a ghost user
     val name: String,
     val accountDeleted: Boolean = false, // The person deleted their account; the name is an anonymous placeholder
+    val avatarUrl: String? = null, // Profile picture of a registered member
     val updatedAt: Long,
     val deletedAt: Long? = null
 )
@@ -62,4 +63,41 @@ data class CreateMemberRequest(
 @Serializable
 data class AddGroupMembersRequest(
     val members: List<CreateMemberRequest>
+)
+// Code that lets someone join a group; it expires and a new one replaces it
+@Serializable
+data class InvitationDto(
+    val code: String,
+    val expiresAt: Long,
+    val maxUses: Int, // How many people can join with this code (chosen by its creator)
+    val uses: Int // How many have joined with it so far
+)
+
+@Serializable
+data class CreateInvitationRequest(
+    val maxUses: Int
+)
+
+// What someone sees before joining: the group and the members they could be (former and ghost members)
+@Serializable
+data class InvitationPreviewDto(
+    val groupId: String,
+    val groupName: String,
+    val icon: String,
+    val memberCount: Int,
+    val claimableMembers: List<ClaimableMemberDto>
+)
+
+@Serializable
+data class ClaimableMemberDto(
+    val id: String,
+    val name: String
+)
+
+// claimMemberId: id of a ghost member of the group that the user says they are; the user takes it over
+// with all its expenses instead of getting a new member
+@Serializable
+data class JoinGroupRequest(
+    val code: String,
+    val claimMemberId: String? = null
 )

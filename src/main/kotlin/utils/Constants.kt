@@ -64,6 +64,18 @@ object Constants {
         const val INVALID_EMAIL = "invalid_email"
         const val INVALID_NAME = "invalid_name"
         const val WEAK_PASSWORD = "weak_password"
+        const val INVALID_PHONE = "invalid_phone"
+        const val INVALID_BIRTH_DATE = "invalid_birth_date"
+        const val INVALID_GENDER = "invalid_gender"
+        const val PROFILE_UPDATE_FAILED = "profile_update_failed"
+        const val LAST_MEMBER_CANNOT_LEAVE = "last_member_cannot_leave"
+        const val INVITATION_NOT_FOUND = "invitation_not_found"
+        const val GROUP_LEAVE_FAILED = "group_leave_failed"
+        const val GROUP_JOIN_FAILED = "group_join_failed"
+        const val INVITATION_CREATE_FAILED = "invitation_create_failed"
+        const val INVITATION_PREVIEW_FAILED = "invitation_preview_failed"
+        const val INVALID_MAX_USES = "invalid_max_uses"
+        const val BALANCE_FETCH_FAILED = "balance_fetch_failed"
         const val PIN_LOCKED = "pin_locked"
         const val RECOVERY_TOO_SOON = "recovery_too_soon"
     }
@@ -104,10 +116,20 @@ object Constants {
         const val SETTLEMENT_METHOD_MAX_LENGTH = 32
         const val EMAIL_MAX_LENGTH = 128
         const val IMAGE_MAX_BYTES = 5 * 1024 * 1024
+        const val BIRTH_DATE_MIN_YEAR = 1900
     }
 
     object Time {
         const val MILLIS_PER_DAY = 86_400_000L
+    }
+
+    object Invitations {
+        // Letters and digits that cannot be confused when read aloud or typed (no 0/O, 1/I)
+        const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        const val CODE_LENGTH = 8
+        const val TTL_MS = 12 * 60 * 60 * 1000L
+        // The person who creates a code decides how many people can use it, up to this limit
+        const val MAX_USES_LIMIT = 12
     }
 
     object Workers {
@@ -128,6 +150,7 @@ object Constants {
         const val GROUP_SERVICE_TAG = "GroupService"
         const val EXPENSE_SERVICE_TAG = "ExpenseService"
         const val SETTLEMENT_SERVICE_TAG = "SettlementService"
+        const val BALANCE_SERVICE_TAG = "BalanceService"
         const val ACTIVITY_LOG_SERVICE_TAG = "ActivityLogService"
 
         object LogMessages {
@@ -174,6 +197,15 @@ object Constants {
             const val CLEANUP_ACCOUNT_ERROR = "Cleanup: failed to anonymize account %s"
             const val CLEANUP_AVATAR_ERROR = "Cleanup: failed to remove the avatar of account %s"
             const val CLEANUP_EXCEPTION = "Exception during the periodic cleanup"
+            const val CLEANUP_INVITATIONS_PURGED = "Cleanup: %d expired group invitations removed"
+            const val PROFILE_UPDATE_ERROR = "Error updating the profile of user %s"
+            const val BALANCE_ERROR = "Error computing the balance of group %s"
+            const val GROUP_LEAVE_SUCCESS = "User %s left group %s and stays as a former member"
+            const val GROUP_LEAVE_ERROR = "Error while user %s was leaving group %s"
+            const val GROUP_JOIN_SUCCESS = "User %s joined group %s with an invitation"
+            const val GROUP_JOIN_ERROR = "Error while user %s was joining a group with an invitation"
+            const val INVITATION_CREATE_ERROR = "Error creating an invitation for group %s"
+            const val INVITATION_PREVIEW_ERROR = "Error reading an invitation"
             const val CURRENCY_FETCH_START = "Fetching latest currency rates from external API..."
             const val CURRENCY_FETCH_SUCCESS = "Successfully updated %d exchange rates."
             const val CURRENCY_FETCH_FAILED_HTTP = "Failed to fetch rates. HTTP Status: %d"

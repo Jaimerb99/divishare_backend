@@ -9,6 +9,12 @@ object UsersTable : Table("users") {
     val name = varchar("name", 128)
     val authProvider = varchar("auth_provider", 50)
 
+    // Optional profile data. The phone is stored normalized (E.164) and is unique when present
+    val phone = varchar("phone", 20).uniqueIndex().nullable()
+    val avatarUrl = varchar("avatar_url", 512).nullable()
+    val birthDate = varchar("birth_date", 10).nullable()
+    val gender = varchar("gender", 20).nullable()
+
     val resetPin = varchar("reset_pin", 6).nullable()
     val resetPinExpiresAt = long("reset_pin_expires_at").nullable()
     val resetPinAttempts = integer("reset_pin_attempts").default(0)

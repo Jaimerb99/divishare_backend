@@ -1,5 +1,6 @@
 package com.jrb.workers
 
+import com.jrb.db.GroupInvitationsTable
 import com.jrb.db.GroupMembersTable
 import com.jrb.db.GroupsTable
 import com.jrb.db.RefreshTokensTable
@@ -9,10 +10,7 @@ import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.less
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.lessEq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.notLike
 import org.jetbrains.exposed.sql.and
 import org.jetbrains.exposed.sql.deleteWhere
 import org.jetbrains.exposed.sql.select
@@ -57,6 +55,9 @@ class AccountCleanupWorker(
             val purged = purgeExpiredRefreshTokens(now)
             AppLogger.info(TAG, Constants.Logging.LogMessages.CLEANUP_REFRESH_TOKENS_PURGED.format(purged))
 
+            val invitations = purgeExpiredInvitations(now)
+            AppLogger.info(TAG, Constants.Logging.LogMessages.CLEANUP_INVITATIONS_PURGED.format(invitations))
+
             val anonymized = anonymizeExpiredAccounts(now)
             AppLogger.info(TAG, Constants.Logging.LogMessages.CLEANUP_ACCOUNTS_ANONYMIZED.format(anonymized))
         } catch (e: Exception) {
@@ -66,6 +67,10 @@ class AccountCleanupWorker(
 
     private fun purgeExpiredRefreshTokens(now: Long): Int = transaction {
         RefreshTokensTable.deleteWhere { expiresAt less now }
+    }
+
+    private fun purgeExpiredInvitations(now: Long): Int = transaction {
+        GroupInvitationsTable.deleteWhere { expiresAt less now }
     }
 
     private fun anonymizeExpiredAccounts(now: Long): Int {
@@ -110,6 +115,10 @@ class AccountCleanupWorker(
             it[UsersTable.name] = Constants.User.DELETED_NAME
             it[UsersTable.passwordHash] = null
             it[UsersTable.resetPin] = null
+            it[UsersTable.phone] = null
+            it[UsersTable.avatarUrl] = null
+            it[UsersTable.birthDate] = null
+            it[UsersTable.gender] = null
             it[UsersTable.isActive] = false
         }
 

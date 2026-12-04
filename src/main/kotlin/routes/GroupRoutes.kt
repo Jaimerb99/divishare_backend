@@ -2,7 +2,10 @@ package com.jrb.routes
 
 import com.jrb.models.AddGroupMembersRequest
 import com.jrb.models.CreateGroupRequest
+import com.jrb.models.CreateInvitationRequest
+import com.jrb.models.JoinGroupRequest
 import com.jrb.models.UpdateGroupRequest
+import com.jrb.services.BalanceService
 import com.jrb.services.GroupService
 import com.jrb.utils.Constants
 import com.jrb.utils.Messages
@@ -20,7 +23,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 
-fun Route.groupRoutes(groupService: GroupService) {
+fun Route.groupRoutes(groupService: GroupService, balanceService: BalanceService) {
 
     authenticate(Constants.Security.AUTH_JWT_NAME) {
 
@@ -80,6 +83,109 @@ fun Route.groupRoutes(groupService: GroupService) {
                     call.respond(HttpStatusCode.OK, updatedGroup)
                 } else {
                     call.respond(HttpStatusCode.InternalServerError, Messages.get(Constants.Messages.GROUP_UPDATE_FAILED, lang))
+                }
+            }
+
+            post("/join") {
+                val lang = call.getLanguage()
+
+                val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@post
+
+                val request = try {
+                    call.receive<JoinGroupRequest>()
+                } catch (e: Exception) {
+                    call.respond(HttpStatusCode.BadRequest, Messages.get(Constants.Messages.INVALID_REQUEST_BODY, lang))
+                    return@post
+                }
+
+                val group = groupService.joinGroup(authenticatedUserId, request)
+
+                if (group != null) {
+                    call.respond(HttpStatusCode.OK, group)
+                } else {
+                    call.respond(HttpStatusCode.InternalServerError, Messages.get(Constants.Messages.GROUP_JOIN_FAILED, lang))
+                }
+            }
+
+            get("/join/{code}") {
+                val lang = call.getLanguage()
+
+                call.getAuthenticatedUserIdOrRespond(lang) ?: return@get
+
+                val preview = groupService.previewInvitation(call.parameters["code"].orEmpty())
+
+                if (preview != null) {
+                    call.respond(HttpStatusCode.OK, preview)
+                } else {
+                    call.respond(HttpStatusCode.InternalServerError, Messages.get(Constants.Messages.INVITATION_PREVIEW_FAILED, lang))
+                }
+            }
+
+            post("/{groupId}/leave") {
+                val lang = call.getLanguage()
+
+                val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@post
+                val targetGroupId = call.getUuidPathParameterOrRespond("groupId", Constants.Messages.INVALID_GROUP_ID, lang) ?: return@post
+
+                if (groupService.leaveGroup(authenticatedUserId, targetGroupId)) {
+                    call.respond(HttpStatusCode.NoContent)
+                } else {
+                    call.respond(HttpStatusCode.InternalServerError, Messages.get(Constants.Messages.GROUP_LEAVE_FAILED, lang))
+                }
+            }
+
+            route("/{groupId}/invitation") {
+
+                post {
+                    val lang = call.getLanguage()
+
+                    val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@post
+                    val targetGroupId = call.getUuidPathParameterOrRespond("groupId", Constants.Messages.INVALID_GROUP_ID, lang) ?: return@post
+
+                    val request = try {
+                        call.receive<CreateInvitationRequest>()
+                    } catch (e: Exception) {
+                        call.respond(HttpStatusCode.BadRequest, Messages.get(Constants.Messages.INVALID_REQUEST_BODY, lang))
+                        return@post
+                    }
+
+                    val invitation = groupService.createInvitation(authenticatedUserId, targetGroupId, request)
+
+                    if (invitation != null) {
+                        call.respond(HttpStatusCode.Created, invitation)
+                    } else {
+                        call.respond(HttpStatusCode.InternalServerError, Messages.get(Constants.Messages.INVITATION_CREATE_FAILED, lang))
+                    }
+                }
+
+                get {
+                    val lang = call.getLanguage()
+
+                    val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@get
+                    val targetGroupId = call.getUuidPathParameterOrRespond("groupId", Constants.Messages.INVALID_GROUP_ID, lang) ?: return@get
+
+                    val invitation = groupService.getInvitation(authenticatedUserId, targetGroupId)
+
+                    if (invitation != null) {
+                        call.respond(HttpStatusCode.OK, invitation)
+                    } else {
+                        call.respond(HttpStatusCode.InternalServerError, Messages.get(Constants.Messages.INVITATION_PREVIEW_FAILED, lang))
+                    }
+                }
+            }
+
+            get("/{groupId}/balance") {
+                val lang = call.getLanguage()
+
+                val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@get
+                val targetGroupId = call.getUuidPathParameterOrRespond("groupId", Constants.Messages.INVALID_GROUP_ID, lang) ?: return@get
+
+                val balance = balanceService.getGroupBalance(authenticatedUserId, targetGroupId)
+
+                if (balance != null) {
+                    call.respond(HttpStatusCode.OK, balance)
+                } else {
+                    call.respond(HttpStatusCode.InternalServerError, Messages.get(Constants.Messages.BALANCE_FETCH_FAILED, lang))
                 }
             }
 
