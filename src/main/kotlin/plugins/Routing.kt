@@ -9,6 +9,7 @@ import com.jrb.routes.mediaRoutes
 import com.jrb.routes.settlementRoutes
 import com.jrb.routes.userRoutes
 import com.jrb.services.ActivityLogService
+import com.jrb.services.BalanceService
 import com.jrb.services.ExpenseService
 import com.jrb.services.GroupService
 import com.jrb.services.MediaService
@@ -29,6 +30,7 @@ fun Application.configureRouting() {
     val userService = UserService()
     val expenseService = ExpenseService()
     val groupService = GroupService()
+    val balanceService = BalanceService()
     val settlementService = SettlementService()
     val activityLogService = ActivityLogService()
     val mediaService = MediaService()
@@ -52,7 +54,7 @@ fun Application.configureRouting() {
                 HttpStatusCode.Conflict,
                 GenericResponse(
                     success = false,
-                    message = Messages.get(cause.errorCode.name, lang)
+                    message = Messages.get(cause.errorCode.name.lowercase(), lang)
                 )
             )
         }
@@ -92,10 +94,10 @@ fun Application.configureRouting() {
         userRoutes(userService)
         currencyRoutes()
         expenseRoutes(expenseService)
-        groupRoutes(groupService)
+        groupRoutes(groupService, balanceService)
         settlementRoutes(settlementService)
         activityLogRoutes(activityLogService)
-        mediaRoutes(mediaService)
+        mediaRoutes(mediaService, userService)
         get("/health") { call.respond(HttpStatusCode.OK, "OK") }
     }
 }

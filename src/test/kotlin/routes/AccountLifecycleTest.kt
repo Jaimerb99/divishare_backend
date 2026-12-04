@@ -220,6 +220,37 @@ class AccountLifecycleTest {
     }
 
     @Test
+    fun `anonymizing an account clears its profile data and frees the phone`() = runTestApp {
+        val leaver = newUser("leaver")
+        transaction {
+            UsersTable.update({ UsersTable.id eq UUID.fromString(leaver.userId) }) {
+                it[phone] = "+34666666666"
+                it[avatarUrl] = "https://example.com/leaver.jpg"
+                it[birthDate] = "1990-05-17"
+                it[gender] = "MALE"
+            }
+        }
+
+        api(HttpMethod.Delete, "/users", leaver)
+        setDeletedAt("leaver@test.com", daysAgo(Constants.User.GRACE_PERIOD_DAYS + 1L))
+        worker.runOnce()
+
+        val anonymized = transaction {
+            UsersTable.select { UsersTable.id eq UUID.fromString(leaver.userId) }.single()
+        }
+        assertNull(anonymized[UsersTable.phone])
+        assertNull(anonymized[UsersTable.avatarUrl])
+        assertNull(anonymized[UsersTable.birthDate])
+        assertNull(anonymized[UsersTable.gender])
+
+        val reuse = api(
+            HttpMethod.Post, "/users/register",
+            body = Fixtures.registerBody("New", "new@test.com", password, "+34666666666"),
+        )
+        assertEquals(HttpStatusCode.Created, reuse.status)
+    }
+
+    @Test
     fun `running the worker twice does not change an anonymized account again`() = runTestApp {
         val gone = newUser("gone")
         api(HttpMethod.Delete, "/users", gone)

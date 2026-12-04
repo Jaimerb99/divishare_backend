@@ -62,6 +62,14 @@ class CredentialPolicyTest {
     }
 
     @Test
+    fun `a name with parentheses is rejected with 400`() = runTestApp {
+        listOf("Ana (Anita)", "(Ana", "Ana)").forEachIndexed { i, name ->
+            val res = api(HttpMethod.Post, "/users/register", body = Fixtures.registerBody(name, "paren$i@test.com", validPassword))
+            assertEquals(HttpStatusCode.BadRequest, res.status, "Name '$name' should be rejected")
+        }
+    }
+
+    @Test
     fun `email is case insensitive and trimmed on register and login`() = runTestApp {
         api(HttpMethod.Post, "/users/register", body = Fixtures.registerBody("User", "  Mixed.Case@Test.com ", validPassword))
 

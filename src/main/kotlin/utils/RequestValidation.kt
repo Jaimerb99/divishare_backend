@@ -47,6 +47,13 @@ object RequestValidation {
         if (name.isBlank() || name.length > maxLength) rejectBadRequest(messageKey)
     }
 
+    // Names of people (accounts and group members) cannot contain parentheses: when someone takes over a ghost
+    // member, the name is shown as "Account name (Previous name)", so what is in parentheses is always the previous one.
+    fun requireValidPersonName(name: String, maxLength: Int, messageKey: String) {
+        requireValidName(name, maxLength, messageKey)
+        if (name.any { it == '(' || it == ')' }) rejectBadRequest(messageKey)
+    }
+
     // Every id must be an active member of the group. MUST run inside a DatabaseFactory.dbQuery { ... } block.
     fun ensureActiveMembers(groupId: UUID, memberIds: Collection<UUID>) {
         val distinctIds = memberIds.toSet()

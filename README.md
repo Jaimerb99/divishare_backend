@@ -257,7 +257,7 @@ Status codes used by the API:
 | `401` | Missing or invalid token, wrong credentials, wrong or expired recovery PIN                             |
 | `403` | The caller is not an active member of the group (expenses, settlements, receipts, members)             |
 | `404` | Unknown group, member, expense, settlement or user                                                     |
-| `409` | Duplicate email or member already in the group                                                         |
+| `409` | Duplicate email or phone, member already in the group, or the only registered member tries to leave   |
 | `413` | Image larger than 5 MB                                                                                 |
 | `415` | Image that is not JPEG, PNG or WebP                                                                    |
 | `429` | Recovery PIN locked after 5 wrong attempts, or a new PIN requested less than 60 s after the previous one |
@@ -267,6 +267,23 @@ Status codes used by the API:
 - Emails are trimmed and lower-cased on every public endpoint, then checked against `^[^@\s]+@[^@\s]+\.[^@\s]+$`.
 - Passwords need 8 to 72 bytes (BCrypt ignores anything past 72) with an uppercase letter, a lowercase letter, a digit and a special character. The app shows these rules in sign up and reset password.
 - Recovery PIN: 6 digits, valid for 15 minutes, compared in constant time. After 5 wrong attempts it stays locked until it expires. Resetting the password clears the PIN and revokes every refresh token.
+
+### Profile data
+
+- `phone` is optional, stored in international format (`+` and 7 to 15 digits; spaces, dashes and parentheses are removed) and unique. Accounts without a phone can coexist.
+- `birthDate` is an ISO date in the past (year 1900 or later). `gender` is `MALE`, `FEMALE`, `OTHER` or `PREFER_NOT_TO_SAY`.
+- `avatarUrl` is set when the user uploads an avatar and is also returned for registered members of a group.
+- Anonymizing an account clears its phone, avatar, birth date and gender.
+- Names of people (accounts and group members) cannot contain parentheses, so in `Name (Previous)` what is in parentheses is always the previous name. Group names are not affected.
+- Renaming the account also renames the user's members in their groups, but only those that were showing the account name; a nickname or a `Name (Previous)` set when claiming a ghost member is left as the group knows it. The groups get a new `updatedAt` so clients sync them.
+
+### Groups: leaving, invitations and balance
+
+- Leaving keeps the member row (same id and name) and detaches it from the user, so the expenses and settlements of that member remain and the balances of the others do not change. Groups sync incrementally, so the group and the member get a new `updatedAt`; the leaver no longer receives the group in `GET /groups`.
+- A removed user who joins again recovers the member they had, with their previous records.
+- Invitation codes have 8 characters (no `0`, `O`, `1` or `I`), expire after 12 hours and admit as many people as their creator chose (1 to 12). Creating a new code replaces the previous one, which stops working at once. An unknown, expired, replaced or used-up code always answers `404`. Someone who is already a member, or a join that fails, does not use up the code; the preview never does.
+- Claiming: a user who joins can say which ghost member of the group they are (an unregistered participant someone added by name, or their own former member after leaving). The user takes over that member, so its expenses and settlements stay and no new member is created. The member is shown with the account name first and the name the group used in parentheses, for example `Carlos Pérez (Carlos)`; if both are the same, only one is shown. Only active ghost members of that group can be claimed (`404` otherwise). A wrong claim is undone by leaving the group, which turns the member back into a ghost.
+- The balance works in whole cents. Per expense, the payer is credited with the sum of the shares and each participant is debited with their own share; a settlement credits the payer and debits the receiver. A positive amount means the group owes that member. Suggested transfers pair creditors and debtors sorted by amount (largest first, then by id). `BalanceCalculator` documents these steps so the app can reproduce them offline.
 
 ### Media rules
 
@@ -418,7 +435,11 @@ erDiagram
 | `passwordHash` | `String?` | Nullable (OAuth/social logins)                                                                                     |
 | `name`         | `String`  | Display name                                                                                                       |
 | `authProvider` | `String`  | Account provider, e.g. `LOCAL` for email/password accounts (password recovery is only available for `LOCAL` users) |
-| `resetPin`     | `String?` | 6-digit PIN for password resets                                                                                    |
+| `phone`        | `String?` | Optional, international format, unique when present                                                                |
+| `avatarUrl`    | `String?` | Profile picture URL, set when an avatar is uploaded                                                                |
+| `birthDate`    | `String?` | Optional ISO date (`yyyy-MM-dd`)                                                                                   |
+| `gender`       | `String?` | Optional: `MALE`, `FEMALE`, `OTHER` or `PREFER_NOT_TO_SAY`                                                         |
+| `resetPin`     | `String?` | 6-digit PIN for password resets (with `resetPinExpiresAt` and `resetPinAttempts`)                                  |
 | `isActive`     | `Boolean` | Defaults to `true`                                                                                                 |
 | `deletedAt`    | `Long?`   | Soft-delete timestamp                                                                                              |
 
@@ -432,6 +453,18 @@ erDiagram
 | `expiresAt`| `Long`   | Expiry in Unix ms: 90 days from the last login or refresh (sliding) |
 
 ### Groups & members
+
+**`GroupInvitationsTable`**: the live invitation code of a group (at most one per group; purged by the cleanup worker once expired).
+
+| Field         | Type     | Description                                      |
+|---------------|----------|--------------------------------------------------|
+| `id`          | `UUID`   | Primary key                                      |
+| `groupId`     | `UUID`   | References `GroupsTable`                         |
+| `code`        | `String` | Unique, 8 characters                             |
+| `createdById` | `UUID`   | References `UsersTable`                          |
+| `expiresAt`   | `Long`   | Unix ms, 12 hours after it was created           |
+| `uses`        | `Int`    | People who joined with it so far                 |
+| `maxUses`     | `Int`    | People allowed to join, chosen by its creator (1 to 12) |
 
 **`GroupsTable`**
 
@@ -528,7 +561,9 @@ All payloads are serialized with `kotlinx.serialization`.
 
 | Model                    | Purpose & key fields                                                                        |
 |:-------------------------|:--------------------------------------------------------------------------------------------|
-| `RegisterRequest`        | `email`, `name`, `password`                                                                 |
+| `RegisterRequest`        | `email`, `name`, `password`, optional `phone` (international format, unique)                |
+| `UserDto`                | `id`, `email`, `name`, optional `phone`, `avatarUrl`, `birthDate` (`yyyy-MM-dd`), `gender`    |
+| `UpdateProfileRequest`   | `name`, optional `phone`, `birthDate`, `gender`; a missing field clears the stored value      |
 | `LoginRequest`           | `email`, `password`, `deviceId`                                                             |
 | `AuthResponse`           | `success`, `message`, and optional `userId`, `token` (JWT), `refreshToken` (default `null`) |
 | `RefreshTokenRequest`    | `email`, `refreshToken`, `deviceId`                                                         |
@@ -544,10 +579,15 @@ Internally, login uses a `LoginResult` sealed class with the states `Success(use
 | Model                    | Purpose & key fields                                                                                                                             |
 |:-------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------|
 | `GroupDto`               | `id`, `name`, `currency`, `createdById`, `createdAt`, `updatedAt`, optional `deletedAt`, embedded `members` (`GroupMemberDto`, empty by default) |
-| `GroupMemberDto`         | `id`, `groupId`, `userId` (nullable: `null` for ghost users), `name`, `accountDeleted` (default `false`), `updatedAt`, optional `deletedAt`          |
+| `GroupMemberDto`         | `id`, `groupId`, `userId` (nullable: `null` for ghost users), `name`, `accountDeleted` (default `false`), optional `avatarUrl`, `updatedAt`, optional `deletedAt` |
 | `CreateGroupRequest`     | `id` (client-generated), `name`, `currency`, `createdAt`, `initialMembers` (list of `CreateMemberRequest`)                                       |
 | `CreateMemberRequest`    | `userId` (nullable), `name`                                                                                                                      |
 | `AddGroupMembersRequest` | `members`: list of `CreateMemberRequest`                                                                                                         |
+| `InvitationDto`          | `code`, `expiresAt`, `maxUses`, `uses`                                                                                                           |
+| `CreateInvitationRequest` | `maxUses`: how many people can use the code (1 to 12)                                                                                          |
+| `InvitationPreviewDto`   | `groupId`, `groupName`, `icon`, `memberCount`, `claimableMembers` (`id`, `name`)                                                                 |
+| `JoinGroupRequest`       | `code`, optional `claimMemberId` (a ghost member of the group that the user takes over)                                                          |
+| `BalanceDto`             | `groupId`, `currency`, `computedAt`, `balances` (`memberId`, `amount`), `transfers` (`fromMemberId`, `toMemberId`, `amount`)                     |
 
 ### Expenses & splits
 
@@ -596,7 +636,8 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 | `POST`   | `/users/login`            |  🌐  | Authenticates and returns JWT + refresh token                                                                                                |
 | `POST`   | `/users/refresh`          |  🌐  | Issues a new JWT from a valid refresh token and device ID                                                                                    |
 | `POST`   | `/users/logout`           |  🔒  | Revokes the refresh token of the given `deviceId`; other devices keep their session                                                          |
-| `GET`    | `/users/me`               |  🔒  | Returns `id`, `email` and `name` of the authenticated user                                                                                   |
+| `GET`    | `/users/me`               |  🔒  | Returns the profile of the authenticated user (`UserDto`) |
+| `PUT`    | `/users/me`               |  🔒  | Updates `name`, `phone`, `birthDate` and `gender` (the email cannot be changed) |
 | `POST`   | `/users/recover-password` |  🌐  | Generates and emails a 6-digit recovery PIN                                                                                                  |
 | `POST`   | `/users/verify-pin`       |  🌐  | Validates the recovery PIN                                                                                                                   |
 | `POST`   | `/users/reset-password`   |  🌐  | Sets a new password using the validated PIN                                                                                                  |
@@ -610,6 +651,13 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 | `GET`    | `/groups`                              |  🔒  | Lists the groups the user belongs to |
 | `POST`   | `/groups/{groupId}/members`            |  🔒  | Adds members (registered or ghost)   |
 | `DELETE` | `/groups/{groupId}/members/{memberId}` |  🔒  | Removes a member                     |
+| `PUT`    | `/groups/{groupId}`                    |  🔒  | Updates the name and icon of a group |
+| `POST`   | `/groups/{groupId}/leave`              |  🔒  | The caller leaves and stays as a former member with the same name and records (409 if they are the only registered member) |
+| `POST`   | `/groups/{groupId}/invitation`         |  🔒  | Creates an invitation code (valid 12 h) for the number of people in `maxUses` (1 to 12); it replaces the previous code, which stops working |
+| `GET`    | `/groups/{groupId}/invitation`         |  🔒  | The live invitation (`code`, `expiresAt`, `maxUses`, `uses`), or `404` if there is none; lets the app share it again or warn that a new one replaces it |
+| `GET`    | `/groups/join/{code}`                  |  🔒  | Previews the group of a code and the ghost members that can be claimed; does not use the code |
+| `POST`   | `/groups/join`                         |  🔒  | Joins the group of an invitation code, as a new member or taking over a ghost member; returns the group |
+| `GET`    | `/groups/{groupId}/balance`            |  🔒  | Net balance of every member and the suggested transfers |
 
 ### Expenses (`/expenses`)
 

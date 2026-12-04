@@ -6,6 +6,7 @@ import com.jrb.db.ExchangeRatesTable
 import com.jrb.db.ExpenseSplitsTable
 import com.jrb.db.ExpensesTable
 import com.jrb.db.GROUP_ICON_MAX_LENGTH
+import com.jrb.db.GroupInvitationsTable
 import com.jrb.db.GroupMembersTable
 import com.jrb.db.GroupsTable
 import com.jrb.db.RefreshTokensTable
@@ -71,6 +72,7 @@ object DatabaseFactory {
                 ExchangeRatesTable,
                 SettlementsTable,
                 ActivityLogsTable,
+                GroupInvitationsTable,
             )
 
             // SchemaUtils.create never alters existing tables, so columns added after the first release go here
@@ -78,6 +80,13 @@ object DatabaseFactory {
                 "ALTER TABLE groups ADD COLUMN IF NOT EXISTS icon " +
                         "VARCHAR($GROUP_ICON_MAX_LENGTH) NOT NULL DEFAULT '$DEFAULT_GROUP_ICON'"
             )
+            exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(20)")
+            exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(512)")
+            exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_date VARCHAR(10)")
+            exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS gender VARCHAR(20)")
+            exec("CREATE UNIQUE INDEX IF NOT EXISTS users_phone_unique ON users (phone)")
+            exec("ALTER TABLE group_invitations ADD COLUMN IF NOT EXISTS uses INTEGER NOT NULL DEFAULT 0")
+            exec("ALTER TABLE group_invitations ADD COLUMN IF NOT EXISTS max_uses INTEGER NOT NULL DEFAULT 10")
             exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_pin_expires_at BIGINT")
             exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_pin_attempts INTEGER NOT NULL DEFAULT 0")
             // Emails are stored in lower case. Sessions of the accounts that change are dropped (refresh_tokens

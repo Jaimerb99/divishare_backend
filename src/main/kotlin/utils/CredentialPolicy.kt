@@ -29,9 +29,10 @@ object CredentialPolicy {
         if (!isStrongPassword(password)) rejectBadRequest(Constants.Messages.WEAK_PASSWORD)
     }
 
-    fun requireValidRegistration(normalizedEmail: String, name: String, password: String) {
+    fun requireValidRegistration(normalizedEmail: String, name: String, password: String, normalizedPhone: String?) {
         if (!isValidEmail(normalizedEmail)) rejectBadRequest(Constants.Messages.INVALID_EMAIL)
-        RequestValidation.requireValidName(name, Constants.Validation.USER_NAME_MAX_LENGTH, Constants.Messages.INVALID_NAME)
+        RequestValidation.requireValidPersonName(name, Constants.Validation.USER_NAME_MAX_LENGTH, Constants.Messages.INVALID_NAME)
         requireStrongPassword(password)
+        ProfilePolicy.requireValidPhone(normalizedPhone)
     }
 }
