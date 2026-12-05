@@ -1,6 +1,7 @@
 package com.jrb.services
 
 import com.jrb.db.ActivityLogsTable
+import com.jrb.db.UsersTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
 import com.jrb.models.ActivityLogDto
 import com.jrb.models.PaginatedResponse
@@ -9,6 +10,7 @@ import com.jrb.utils.Constants
 import com.jrb.utils.SecurityUtils
 import com.jrb.utils.rethrowIfExpected
 import org.jetbrains.exposed.sql.SortOrder
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 import org.jetbrains.exposed.sql.select
 import java.util.UUID
 import kotlin.math.ceil
@@ -45,11 +47,16 @@ class ActivityLogService {
                     .limit(n = limit, offset = offset) // <-- SQL LIMIT and OFFSET applied here
 
                 // 4. Map to DTOs
-                val items = logsRows.map { row ->
+                val rows = logsRows.toList()
+                val actorNames = UsersTable
+                    .select { UsersTable.id inList rows.map { it[ActivityLogsTable.userId] }.distinct() }
+                    .associate { it[UsersTable.id] to it[UsersTable.name] }
+                val items = rows.map { row ->
                     ActivityLogDto(
                         id = row[ActivityLogsTable.id].toString(),
                         groupId = targetGroupId.toString(),
                         userId = row[ActivityLogsTable.userId].toString(),
+                        actorName = actorNames[row[ActivityLogsTable.userId]],
                         entityType = row[ActivityLogsTable.entityType],
                         entityId = row[ActivityLogsTable.entityId].toString(),
                         action = row[ActivityLogsTable.action],

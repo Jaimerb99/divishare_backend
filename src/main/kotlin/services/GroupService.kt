@@ -303,9 +303,6 @@ class GroupService {
                             GroupMembersTable.userId.isNotNull() and
                             GroupMembersTable.deletedAt.isNull()
                 }.count()
-                if (registeredMembers <= 1) {
-                    rejectConflict(Constants.Messages.LAST_MEMBER_CANNOT_LEAVE)
-                }
 
                 val memberId = GroupMembersTable.select {
                     (GroupMembersTable.groupId eq targetGroupId) and
@@ -313,11 +310,21 @@ class GroupService {
                             GroupMembersTable.deletedAt.isNull()
                 }.single()[GroupMembersTable.id]
 
-                GroupMembersTable.update({ GroupMembersTable.id eq memberId }) {
-                    it[userId] = null
-                    it[updatedAt] = now
+                if (registeredMembers <= 1) {
+                    // The last registered member closes the group: nobody is left to use it
+                    GroupsTable.update({ GroupsTable.id eq targetGroupId }) {
+                        it[deletedAt] = now
+                        it[updatedAt] = now
+                    }
+                    GroupInvitationsTable.deleteWhere { GroupInvitationsTable.groupId eq targetGroupId }
+                } else {
+                    GroupMembersTable.update({ GroupMembersTable.id eq memberId }) {
+                        it[userId] = null
+                        it[leftAt] = now
+                        it[updatedAt] = now
+                    }
+                    touchGroup(targetGroupId, now)
                 }
-                touchGroup(targetGroupId, now)
 
                 AuditUtils.logAction(
                     groupId = targetGroupId,
@@ -533,6 +540,7 @@ class GroupService {
 
         GroupMembersTable.update({ GroupMembersTable.id eq memberId }) {
             it[GroupMembersTable.userId] = claimingUserId
+            it[leftAt] = null
             it[name] = claimedName
             it[updatedAt] = now
         }
@@ -586,6 +594,7 @@ class GroupService {
         userId = this[GroupMembersTable.userId]?.toString(),
         name = this[GroupMembersTable.name],
         accountDeleted = this[GroupMembersTable.accountDeleted],
+        leftAt = this[GroupMembersTable.leftAt],
         avatarUrl = this[GroupMembersTable.userId]?.let { avatars[it] },
         updatedAt = this[GroupMembersTable.updatedAt],
         deletedAt = this[GroupMembersTable.deletedAt]

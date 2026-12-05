@@ -2,7 +2,9 @@
 
     import com.jrb.models.AuthResponse
     import com.jrb.models.GenericResponse
-    import com.jrb.models.LoginRequest
+    import com.jrb.models.ContactMatchesDto
+import com.jrb.models.LoginRequest
+import com.jrb.models.MatchContactsRequest
     import com.jrb.models.LogoutRequest
     import com.jrb.models.LoginResult
     import com.jrb.models.RefreshTokenRequest
@@ -291,6 +293,27 @@
                             GenericResponse(
                                 success = false,
                                 message = Messages.get(Constants.Messages.PROFILE_UPDATE_FAILED, lang)
+                            )
+                        )
+                    }
+                }
+
+                post("/match-contacts") {
+                    val lang = call.getLanguage()
+                    val userId = call.principal<JWTPrincipal>()
+                        ?.payload?.getClaim(Constants.Security.CLAIM_USER_ID)?.asString()
+                        ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                    val request = call.receive<MatchContactsRequest>()
+                    val matches = userId?.let { userService.matchContacts(it, request.keys) }
+
+                    if (matches != null) {
+                        call.respond(HttpStatusCode.OK, ContactMatchesDto(matches))
+                    } else {
+                        call.respond(
+                            HttpStatusCode.InternalServerError,
+                            GenericResponse(
+                                success = false,
+                                message = Messages.get(Constants.Messages.CONTACTS_MATCH_FAILED, lang)
                             )
                         )
                     }

@@ -15,6 +15,9 @@ object GroupMembersTable : Table("group_members") {
     // True once the account of this member was anonymized; clients show a localized "former member" label
     val accountDeleted = bool("account_deleted").default(false)
 
+    // When the person left the group on their own; the member stays as a ghost with the same name and records
+    val leftAt = long("left_at").nullable()
+
     // Sync metadata
     val updatedAt = long("updated_at")
     val deletedAt = long("deleted_at").nullable()

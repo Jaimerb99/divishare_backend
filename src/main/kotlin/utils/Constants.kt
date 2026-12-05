@@ -68,7 +68,8 @@ object Constants {
         const val INVALID_BIRTH_DATE = "invalid_birth_date"
         const val INVALID_GENDER = "invalid_gender"
         const val PROFILE_UPDATE_FAILED = "profile_update_failed"
-        const val LAST_MEMBER_CANNOT_LEAVE = "last_member_cannot_leave"
+        const val TOO_MANY_CONTACTS = "too_many_contacts"
+        const val CONTACTS_MATCH_FAILED = "contacts_match_failed"
         const val INVITATION_NOT_FOUND = "invitation_not_found"
         const val GROUP_LEAVE_FAILED = "group_leave_failed"
         const val GROUP_JOIN_FAILED = "group_join_failed"
@@ -113,6 +114,7 @@ object Constants {
         const val GROUP_NAME_MAX_LENGTH = 128
         const val MEMBER_NAME_MAX_LENGTH = 128
         const val USER_NAME_MAX_LENGTH = 128
+        const val CONTACT_KEYS_MAX = 500
         const val SETTLEMENT_METHOD_MAX_LENGTH = 32
         const val EMAIL_MAX_LENGTH = 128
         const val IMAGE_MAX_BYTES = 5 * 1024 * 1024
@@ -199,6 +201,7 @@ object Constants {
             const val CLEANUP_EXCEPTION = "Exception during the periodic cleanup"
             const val CLEANUP_INVITATIONS_PURGED = "Cleanup: %d expired group invitations removed"
             const val PROFILE_UPDATE_ERROR = "Error updating the profile of user %s"
+            const val CONTACTS_MATCH_ERROR = "Error matching the contacts of user %s"
             const val BALANCE_ERROR = "Error computing the balance of group %s"
             const val GROUP_LEAVE_SUCCESS = "User %s left group %s and stays as a former member"
             const val GROUP_LEAVE_ERROR = "Error while user %s was leaving group %s"
@@ -258,6 +261,11 @@ object Constants {
 
     object ExternalApis {
         const val EXCHANGE_RATES_URL = "https://open.er-api.com/v6/latest/USD"
+    }
+
+    object Settlements {
+        const val METHOD_PAID = "PAID"
+        const val METHOD_WAIVED = "WAIVED"
     }
 
     object Audit {

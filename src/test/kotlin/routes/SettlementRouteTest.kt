@@ -6,7 +6,10 @@ import com.jrb.support.api
 import com.jrb.support.assertRejected
 import com.jrb.support.createGroup
 import com.jrb.support.createSettlement
+import com.jrb.support.field
 import com.jrb.support.itemCount
+import com.jrb.support.items
+import com.jrb.support.toJson
 import com.jrb.support.newUser
 import com.jrb.support.newWorld
 import com.jrb.support.requireId
@@ -303,5 +306,50 @@ class SettlementRoutesTest {
 
         assertEquals(HttpStatusCode.Forbidden, api(HttpMethod.Delete, "/settlements/$id", w.outsider).status)
         assertEquals(1, count(w.owner, w.groupId))
+    }
+
+    // ------------------------------------------------------------------- who registers
+
+    private suspend fun ApplicationTestBuilder.addGhost(session: Session, groupId: String, name: String): String =
+        api(HttpMethod.Post, "/groups/$groupId/members", session, Fixtures.addGhostMembersBody(name))
+            .bodyAsText().toJson().items().single().field("id")!!
+
+    @Test
+    fun `only the receiver can waive a debt`() = runTestApp {
+        val w = newWorld()
+
+        val byPayer = api(
+            HttpMethod.Post, "/settlements", w.member,
+            Fixtures.settlementBody(w.groupId, w.memberRef, w.ownerRef, 5.0, "WAIVED"),
+        )
+        val byReceiver = api(
+            HttpMethod.Post, "/settlements", w.owner,
+            Fixtures.settlementBody(w.groupId, w.memberRef, w.ownerRef, 5.0, "WAIVED"),
+        )
+
+        assertEquals(HttpStatusCode.Forbidden, byPayer.status)
+        assertEquals(HttpStatusCode.Created, byReceiver.status)
+    }
+
+    @Test
+    fun `both the payer and the receiver can register a payment`() = runTestApp {
+        val w = newWorld()
+
+        val byPayer = api(HttpMethod.Post, "/settlements", w.member, Fixtures.settlementBody(w.groupId, w.memberRef, w.ownerRef, 5.0, "PAID"))
+        val byReceiver = api(HttpMethod.Post, "/settlements", w.owner, Fixtures.settlementBody(w.groupId, w.memberRef, w.ownerRef, 5.0, "PAID"))
+
+        assertEquals(HttpStatusCode.Created, byPayer.status)
+        assertEquals(HttpStatusCode.Created, byReceiver.status)
+    }
+
+    @Test
+    fun `a member who is not part of the payment cannot register it unless they created the group for ghosts`() = runTestApp {
+        val w = newWorld()
+        val ghostA = addGhost(w.owner, w.groupId, "Ghost A")
+        val ghostB = addGhost(w.owner, w.groupId, "Ghost B")
+        val body = Fixtures.settlementBody(w.groupId, ghostA, ghostB, 5.0, "PAID")
+
+        assertEquals(HttpStatusCode.Forbidden, api(HttpMethod.Post, "/settlements", w.member, body).status)
+        assertEquals(HttpStatusCode.Created, api(HttpMethod.Post, "/settlements", w.owner, body).status)
     }
 }

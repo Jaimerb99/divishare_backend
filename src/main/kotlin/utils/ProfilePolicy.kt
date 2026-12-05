@@ -25,8 +25,10 @@ object ProfilePolicy {
         false
     }
 
+    fun isValidPhone(normalizedPhone: String): Boolean = phoneRegex.matches(normalizedPhone)
+
     fun requireValidPhone(normalizedPhone: String?) {
-        if (normalizedPhone != null && !phoneRegex.matches(normalizedPhone)) {
+        if (normalizedPhone != null && !isValidPhone(normalizedPhone)) {
             rejectBadRequest(Constants.Messages.INVALID_PHONE)
         }
     }
