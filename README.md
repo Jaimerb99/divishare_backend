@@ -257,7 +257,7 @@ Status codes used by the API:
 | `401` | Missing or invalid token, wrong credentials, wrong or expired recovery PIN                             |
 | `403` | The caller is not an active member of the group (expenses, settlements, receipts, members)             |
 | `404` | Unknown group, member, expense, settlement or user                                                     |
-| `409` | Duplicate email or phone, member already in the group, or the only registered member tries to leave   |
+| `409` | Duplicate email or phone, or member already in the group                                               |
 | `413` | Image larger than 5 MB                                                                                 |
 | `415` | Image that is not JPEG, PNG or WebP                                                                    |
 | `429` | Recovery PIN locked after 5 wrong attempts, or a new PIN requested less than 60 s after the previous one |
@@ -277,9 +277,15 @@ Status codes used by the API:
 - Names of people (accounts and group members) cannot contain parentheses, so in `Name (Previous)` what is in parentheses is always the previous name. Group names are not affected.
 - Renaming the account also renames the user's members in their groups, but only those that were showing the account name; a nickname or a `Name (Previous)` set when claiming a ghost member is left as the group knows it. The groups get a new `updatedAt` so clients sync them.
 
+### Finding contacts
+
+- `POST /users/match-contacts` receives up to 500 phones (international format) and emails taken from the contacts of the device and returns, for each key owned by an active account, the `userId`, `name` and `avatarUrl` of that account plus the `key` that matched, so the app knows which contact it belongs to. A contact with a phone and an email that belong to the same account gives one match per key.
+- Nothing is stored: the keys are only compared in the query. The caller, deactivated and deleted accounts are never returned. Keys that are neither a valid phone nor an email are ignored; more than 500 answer `400`.
+- Anyone who has the phone or email of a person can learn that they use the app, and their name and picture. The app asks for the contacts permission and explains it first.
+
 ### Groups: leaving, invitations and balance
 
-- Leaving keeps the member row (same id and name) and detaches it from the user, so the expenses and settlements of that member remain and the balances of the others do not change. Groups sync incrementally, so the group and the member get a new `updatedAt`; the leaver no longer receives the group in `GET /groups`.
+- Leaving keeps the member row (same id and name) and detaches it from the user, so the expenses and settlements of that member remain and the balances of the others do not change. Groups sync incrementally, so the group and the member get a new `updatedAt`; the leaver no longer receives the group in `GET /groups`. The member gets `leftAt` (cleared again if someone claims it). If the leaver is the last registered member, the group is soft-deleted instead (and its invitation code removed).
 - A removed user who joins again recovers the member they had, with their previous records.
 - Invitation codes have 8 characters (no `0`, `O`, `1` or `I`), expire after 12 hours and admit as many people as their creator chose (1 to 12). Creating a new code replaces the previous one, which stops working at once. An unknown, expired, replaced or used-up code always answers `404`. Someone who is already a member, or a join that fails, does not use up the code; the preview never does.
 - Claiming: a user who joins can say which ghost member of the group they are (an unregistered participant someone added by name, or their own former member after leaving). The user takes over that member, so its expenses and settlements stay and no new member is created. The member is shown with the account name first and the name the group used in parentheses, for example `Carlos Pérez (Carlos)`; if both are the same, only one is shown. Only active ghost members of that group can be claimed (`404` otherwise). A wrong claim is undone by leaving the group, which turns the member back into a ghost.
@@ -348,6 +354,7 @@ erDiagram
     UUID user_id FK "Nullable (Ghost users)"
     String name
     Boolean account_deleted
+    Long left_at "Nullable"
     Long updated_at
     Long deleted_at "Nullable"
   }
@@ -486,6 +493,7 @@ erDiagram
 | `userId`    | `UUID?`  | References `UsersTable`; `null` for ghost users |
 | `name`      | `String` | Display name (useful for ghosts or nicknames)   |
 | `accountDeleted` | `Boolean` | `true` once the person's account was anonymized; `name` is then an anonymous placeholder |
+| `leftAt` | `Long?` | When the person left the group on their own; the member stays as a ghost with the same name and records |
 | `updatedAt` | `Long`   | Sync metadata                                   |
 | `deletedAt` | `Long?`  | Soft delete                                     |
 
@@ -526,7 +534,7 @@ erDiagram
 | `payerId`                 | `UUID`   | References `GroupMembersTable` (who pays)     |
 | `receiverId`              | `UUID`   | References `GroupMembersTable` (who receives) |
 | `amount`                  | `Double` | Amount settled                                |
-| `method`                  | `String` | e.g. `CASH`, `BIZUM`, `WAIVED`                |
+| `method`                  | `String` | e.g. `PAID`, `WAIVED` ("guest"), `CASH`    |
 | `createdAt` / `updatedAt` | `Long`   | Sync metadata                                 |
 | `deletedAt`               | `Long?`  | Soft delete                                   |
 
@@ -564,6 +572,8 @@ All payloads are serialized with `kotlinx.serialization`.
 | `RegisterRequest`        | `email`, `name`, `password`, optional `phone` (international format, unique)                |
 | `UserDto`                | `id`, `email`, `name`, optional `phone`, `avatarUrl`, `birthDate` (`yyyy-MM-dd`), `gender`    |
 | `UpdateProfileRequest`   | `name`, optional `phone`, `birthDate`, `gender`; a missing field clears the stored value      |
+| `MatchContactsRequest`   | `keys`: phones in international format and emails from the contacts (max 500)                 |
+| `ContactMatchesDto`      | `matches`: list of `key`, `userId`, `name`, optional `avatarUrl`                              |
 | `LoginRequest`           | `email`, `password`, `deviceId`                                                             |
 | `AuthResponse`           | `success`, `message`, and optional `userId`, `token` (JWT), `refreshToken` (default `null`) |
 | `RefreshTokenRequest`    | `email`, `refreshToken`, `deviceId`                                                         |
@@ -579,7 +589,7 @@ Internally, login uses a `LoginResult` sealed class with the states `Success(use
 | Model                    | Purpose & key fields                                                                                                                             |
 |:-------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------|
 | `GroupDto`               | `id`, `name`, `currency`, `createdById`, `createdAt`, `updatedAt`, optional `deletedAt`, embedded `members` (`GroupMemberDto`, empty by default) |
-| `GroupMemberDto`         | `id`, `groupId`, `userId` (nullable: `null` for ghost users), `name`, `accountDeleted` (default `false`), optional `avatarUrl`, `updatedAt`, optional `deletedAt` |
+| `GroupMemberDto`         | `id`, `groupId`, `userId` (nullable: `null` for ghost users), `name`, `accountDeleted` (default `false`), optional `leftAt`, optional `avatarUrl`, `updatedAt`, optional `deletedAt` |
 | `CreateGroupRequest`     | `id` (client-generated), `name`, `currency`, `createdAt`, `initialMembers` (list of `CreateMemberRequest`)                                       |
 | `CreateMemberRequest`    | `userId` (nullable), `name`                                                                                                                      |
 | `AddGroupMembersRequest` | `members`: list of `CreateMemberRequest`                                                                                                         |
@@ -620,7 +630,7 @@ Internally, login uses a `LoginResult` sealed class with the states `Success(use
 | Model                       | Purpose & key fields                                            |
 |:----------------------------|:----------------------------------------------------------------|
 | `PaginatedResponse<T>`      | `items`, `page`, `limit`, `totalItems`, `totalPages`, `hasMore` |
-| `ActivityLogDto`            | `entityType`, `entityId`, `action`, `changesSummary`            |
+| `ActivityLogDto`            | `id`, `groupId`, `userId`, `actorName` (account name, still known after the person leaves), `entityType`, `entityId`, `action`, `changesSummary`, `createdAt` |
 | `ExternalApiRatesResponse`  | Raw `rates` map from the external currency provider             |
 | `CurrencyRatesSyncResponse` | `success`, `message`, `lastUpdatedAt`, current `rates` map      |
 
@@ -638,6 +648,7 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 | `POST`   | `/users/logout`           |  🔒  | Revokes the refresh token of the given `deviceId`; other devices keep their session                                                          |
 | `GET`    | `/users/me`               |  🔒  | Returns the profile of the authenticated user (`UserDto`) |
 | `PUT`    | `/users/me`               |  🔒  | Updates `name`, `phone`, `birthDate` and `gender` (the email cannot be changed) |
+| `POST`   | `/users/match-contacts`   |  🔒  | Finds which phones and emails from the device contacts belong to active accounts (max 500 keys) |
 | `POST`   | `/users/recover-password` |  🌐  | Generates and emails a 6-digit recovery PIN                                                                                                  |
 | `POST`   | `/users/verify-pin`       |  🌐  | Validates the recovery PIN                                                                                                                   |
 | `POST`   | `/users/reset-password`   |  🌐  | Sets a new password using the validated PIN                                                                                                  |
@@ -652,7 +663,7 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 | `POST`   | `/groups/{groupId}/members`            |  🔒  | Adds members (registered or ghost)   |
 | `DELETE` | `/groups/{groupId}/members/{memberId}` |  🔒  | Removes a member                     |
 | `PUT`    | `/groups/{groupId}`                    |  🔒  | Updates the name and icon of a group |
-| `POST`   | `/groups/{groupId}/leave`              |  🔒  | The caller leaves and stays as a former member with the same name and records (409 if they are the only registered member) |
+| `POST`   | `/groups/{groupId}/leave`              |  🔒  | The caller leaves and stays as a former member with the same name and records (`leftAt` is set). If they are the last registered member the group is deleted |
 | `POST`   | `/groups/{groupId}/invitation`         |  🔒  | Creates an invitation code (valid 12 h) for the number of people in `maxUses` (1 to 12); it replaces the previous code, which stops working |
 | `GET`    | `/groups/{groupId}/invitation`         |  🔒  | The live invitation (`code`, `expiresAt`, `maxUses`, `uses`), or `404` if there is none; lets the app share it again or warn that a new one replaces it |
 | `GET`    | `/groups/join/{code}`                  |  🔒  | Previews the group of a code and the ghost members that can be claimed; does not use the code |
@@ -672,7 +683,7 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 
 | Method   | Endpoint                      | Auth | Description                      |
 |:---------|:------------------------------|:----:|:---------------------------------|
-| `POST`   | `/settlements`                |  🔒  | Creates a settlement             |
+| `POST`   | `/settlements`                |  🔒  | Creates a settlement. The caller must be the payer or the receiver (the group creator acts for members without an account). `method` `WAIVED` ("guest") can only be registered by the receiver |
 | `GET`    | `/settlements/{groupId}`      |  🔒  | Paginated list (`page`, `limit`) |
 | `PUT`    | `/settlements/{settlementId}` |  🔒  | Updates amount or method         |
 | `DELETE` | `/settlements/{settlementId}` |  🔒  | Soft-deletes a settlement        |

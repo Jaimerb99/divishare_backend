@@ -24,6 +24,10 @@ object Fixtures {
         if (phone != null) put("phone", phone)
     }.toString()
 
+    fun matchContactsBody(vararg keys: String): String = buildJsonObject {
+        putJsonArray("keys") { keys.forEach { add(it) } }
+    }.toString()
+
     fun updateProfileBody(
         name: String,
         phone: String? = null,

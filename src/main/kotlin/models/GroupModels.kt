@@ -28,6 +28,7 @@ data class GroupMemberDto(
     val userId: String?, // Null if it's a ghost user
     val name: String,
     val accountDeleted: Boolean = false, // The person deleted their account; the name is an anonymous placeholder
+    val leftAt: Long? = null, // The person left the group; clients show a "left" chip next to the name
     val avatarUrl: String? = null, // Profile picture of a registered member
     val updatedAt: Long,
     val deletedAt: Long? = null

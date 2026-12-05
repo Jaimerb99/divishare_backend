@@ -5,6 +5,8 @@ import com.jrb.utils.rejectNotFound
 import com.jrb.utils.rejectBadRequest
 import com.jrb.utils.RequestValidation.toUuidOrReject
 import com.jrb.utils.RequestValidation
+import com.jrb.db.GroupMembersTable
+import com.jrb.db.GroupsTable
 import com.jrb.db.SettlementsTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
 import com.jrb.models.CreateSettlementRequest
@@ -18,6 +20,8 @@ import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.SecurityUtils
 import org.jetbrains.exposed.sql.SortOrder
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 import org.jetbrains.exposed.sql.and
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.select
@@ -28,6 +32,26 @@ import kotlin.math.ceil
 class SettlementService {
 
     private val tag = Constants.Logging.SETTLEMENT_SERVICE_TAG
+
+    // A payment is registered by the person who pays or the person who receives it; waiving the debt is up to the
+    // receiver only. When the person involved has no account, the creator of the group acts for them.
+    private fun ensureCanRegister(callerId: UUID, groupId: UUID, payerId: UUID, receiverId: UUID, method: String) {
+        val members = GroupMembersTable.select {
+            (GroupMembersTable.groupId eq groupId) and (GroupMembersTable.id inList listOf(payerId, receiverId))
+        }.associateBy { it[GroupMembersTable.id] }
+        val callerIsGroupCreator = GroupsTable.select {
+            (GroupsTable.id eq groupId) and (GroupsTable.createdById eq callerId)
+        }.count() > 0
+
+        fun actsFor(memberId: UUID): Boolean {
+            val memberUser = members[memberId]?.get(GroupMembersTable.userId)
+            return memberUser == callerId || (memberUser == null && callerIsGroupCreator)
+        }
+
+        val allowed = if (method == Constants.Settlements.METHOD_WAIVED) actsFor(receiverId)
+        else actsFor(payerId) || actsFor(receiverId)
+        if (!allowed) throw SecurityException(Constants.Messages.UNAUTHORIZED_ACCESS)
+    }
 
     suspend fun createSettlement(authenticatedUserId: UUID, request: CreateSettlementRequest): SettlementDto? {
         return try {
@@ -45,6 +69,7 @@ class SettlementService {
                 RequestValidation.requireValidName(request.method, Constants.Validation.SETTLEMENT_METHOD_MAX_LENGTH, Constants.Messages.INVALID_REQUEST_BODY)
                 if (payerId == receiverId) rejectBadRequest(Constants.Messages.SETTLEMENT_SAME_PARTIES)
                 RequestValidation.ensureActiveMembers(targetGroupId, listOf(payerId, receiverId))
+                ensureCanRegister(authenticatedUserId, targetGroupId, payerId, receiverId, request.method)
 
                 // Verify if settlement ID already exists
                 val exists = SettlementsTable.select { SettlementsTable.id eq newSettlementId }.count() > 0

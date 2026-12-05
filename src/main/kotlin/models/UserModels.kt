@@ -34,6 +34,26 @@ data class UpdateProfileRequest(
     val gender: String? = null
 )
 
+// Phones (international format) and emails taken from the contacts of the device, to find who already uses the app
+@Serializable
+data class MatchContactsRequest(
+    val keys: List<String>
+)
+
+// One per matched key, so the client can tell which of its contacts it belongs to
+@Serializable
+data class ContactMatchDto(
+    val key: String,
+    val userId: String,
+    val name: String,
+    val avatarUrl: String? = null
+)
+
+@Serializable
+data class ContactMatchesDto(
+    val matches: List<ContactMatchDto>
+)
+
 // Server response
 @Serializable
 data class GenericResponse(

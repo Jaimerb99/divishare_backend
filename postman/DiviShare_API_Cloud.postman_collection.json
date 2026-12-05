@@ -236,6 +236,39 @@
           "response": []
         },
         {
+          "name": "Match contacts",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"keys\": [\n    \"+34611111111\",\n    \"friend@example.com\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/users/match-contacts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "match-contacts"
+              ]
+            },
+            "description": "Finds which phones and emails from the device contacts belong to active accounts. Each match echoes the key that matched."
+          },
+          "response": []
+        },
+        {
           "name": "Recover password (sends PIN by email)",
           "event": [
             {
@@ -873,7 +906,7 @@
                 "leave"
               ]
             },
-            "description": "The caller leaves and stays in the group as a former (ghost) member with the same name and records. 409 if they are the only registered member left."
+            "description": "The caller leaves and stays in the group as a former (ghost) member with the same name and records. If they are the last registered member, the group is deleted."
           },
           "response": []
         },
@@ -1138,7 +1171,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"id\": \"{{settlementId}}\",\n  \"groupId\": \"{{groupId}}\",\n  \"payerId\": \"{{ghostMemberId}}\",\n  \"receiverId\": \"{{ownerMemberId}}\",\n  \"amount\": 30.0,\n  \"method\": \"CASH\",\n  \"createdAt\": {{now}}\n}",
+              "raw": "{\n  \"id\": \"{{settlementId}}\",\n  \"groupId\": \"{{groupId}}\",\n  \"payerId\": \"{{ghostMemberId}}\",\n  \"receiverId\": \"{{ownerMemberId}}\",\n  \"amount\": 30.0,\n  \"method\": \"PAID\",\n  \"createdAt\": {{now}}\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1154,7 +1187,7 @@
                 "settlements"
               ]
             },
-            "description": "payerId / receiverId are group member ids. Method examples: CASH, BIZUM, WAIVED."
+            "description": "payerId / receiverId are group member ids. The caller must be the payer or the receiver (the group creator acts for members without an account). Methods: PAID, WAIVED (\"guest\", only the receiver can register it)."
           },
           "response": []
         },

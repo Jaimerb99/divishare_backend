@@ -5,6 +5,7 @@ import com.jrb.db.GroupsTable
 import com.jrb.db.RefreshTokensTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
 import com.jrb.db.UsersTable
+import com.jrb.models.ContactMatchDto
 import com.jrb.models.LoginRequest
 import com.jrb.models.LoginResult
 import com.jrb.models.RegisterRequest
@@ -17,6 +18,7 @@ import com.jrb.utils.CredentialPolicy
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.ProfilePolicy
+import com.jrb.utils.rejectBadRequest
 import com.jrb.utils.rejectNotFound
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
@@ -29,6 +31,7 @@ import org.jetbrains.exposed.sql.SqlExpressionBuilder
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
 import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.or
 import org.jetbrains.exposed.sql.deleteWhere
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.select
@@ -401,6 +404,48 @@ class UserService {
         } catch (e: Exception) {
             e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.PROFILE_UPDATE_ERROR.format(userId), e)
+            null
+        }
+    }
+
+    // Finds the active accounts that own any of the phones or emails of the user's contacts. Nothing is stored
+    // and only the name and picture of the matched accounts leave the server. The caller is never returned.
+    suspend fun matchContacts(userId: UUID, keys: List<String>): List<ContactMatchDto>? {
+        if (keys.size > Constants.Validation.CONTACT_KEYS_MAX) rejectBadRequest(Constants.Messages.TOO_MANY_CONTACTS)
+
+        val (emailKeys, phoneKeys) = keys.partition { '@' in it }
+        val emails = emailKeys.map { CredentialPolicy.normalizeEmail(it) }.toSet()
+        val phones = phoneKeys.mapNotNull { ProfilePolicy.normalizePhone(it) }.filter { ProfilePolicy.isValidPhone(it) }.toSet()
+        if (emails.isEmpty() && phones.isEmpty()) return emptyList()
+
+        return try {
+            dbQuery {
+                UsersTable.select {
+                    val conditions: List<Op<Boolean>> = listOfNotNull(
+                        emails.takeIf { it.isNotEmpty() }?.let { UsersTable.email inList it },
+                        phones.takeIf { it.isNotEmpty() }?.let { UsersTable.phone inList it }
+                    )
+                    val keyMatches = conditions.reduce { a, b -> a or b }
+
+                    (UsersTable.id neq userId) and UsersTable.isActive and UsersTable.deletedAt.isNull() and keyMatches
+                }.flatMap { row ->
+                    val phone = row[UsersTable.phone]
+                    listOfNotNull(
+                        row[UsersTable.email].takeIf { it in emails },
+                        phone?.takeIf { it in phones }
+                    ).map { key ->
+                        ContactMatchDto(
+                            key = key,
+                            userId = row[UsersTable.id].toString(),
+                            name = row[UsersTable.name],
+                            avatarUrl = row[UsersTable.avatarUrl]
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            e.rethrowIfExpected()
+            AppLogger.error(tag, Constants.Logging.LogMessages.CONTACTS_MATCH_ERROR.format(userId), e)
             null
         }
     }

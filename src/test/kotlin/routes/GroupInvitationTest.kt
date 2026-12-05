@@ -378,11 +378,20 @@ class GroupInvitationTest {
     }
 
     @Test
-    fun `the only registered member cannot leave`() = runTestApp {
+    fun `the last registered member leaving deletes the group`() = runTestApp {
         val w = newWorld()
         api(HttpMethod.Post, "/groups/${w.groupId}/leave", w.member)
 
-        assertEquals(HttpStatusCode.Conflict, api(HttpMethod.Post, "/groups/${w.groupId}/leave", w.owner).status)
+        assertEquals(HttpStatusCode.NoContent, api(HttpMethod.Post, "/groups/${w.groupId}/leave", w.owner).status)
+        assertEquals(0, api(HttpMethod.Get, "/groups", w.owner).bodyAsText().toJson().items().size)
+    }
+
+    @Test
+    fun `a member who left is marked with leftAt`() = runTestApp {
+        val w = newWorld()
+        api(HttpMethod.Post, "/groups/${w.groupId}/leave", w.member)
+
+        assertEquals(1, members(w.owner, w.groupId).count { it.field("leftAt") != null })
     }
 
     @Test

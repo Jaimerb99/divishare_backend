@@ -97,6 +97,7 @@ object DatabaseFactory {
                         "AND NOT EXISTS (SELECT 1 FROM users other WHERE other.email = lower(users.email))"
             )
             exec("ALTER TABLE group_members ADD COLUMN IF NOT EXISTS account_deleted BOOLEAN NOT NULL DEFAULT FALSE")
+            exec("ALTER TABLE group_members ADD COLUMN IF NOT EXISTS left_at BIGINT")
             // Rows created before the expiry existed get a full period from now, so nobody is logged out
             exec("ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0")
             exec("UPDATE refresh_tokens SET expires_at = ${TokenManager.refreshTokenExpiresAt()} WHERE expires_at = 0")
