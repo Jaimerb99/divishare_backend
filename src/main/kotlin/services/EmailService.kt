@@ -19,6 +19,11 @@ class EmailService {
     private val tag = Constants.Logging.EMAIL_SERVICE_TAG
 
     suspend fun sendEmail(toEmail: String, subject: String, body: String): Boolean {
+        if (AppConfig.mailSender.isBlank()) {
+            // Development without a mail account: the message goes to the log so the code can still be read
+            AppLogger.warn(tag, Constants.Logging.LogMessages.EMAIL_NOT_CONFIGURED.format(toEmail, subject, body))
+            return false
+        }
         return withContext(Dispatchers.IO) {
             try {
                 val props = Properties().apply {

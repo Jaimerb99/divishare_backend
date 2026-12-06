@@ -6,6 +6,7 @@ import com.jrb.support.api
 import com.jrb.support.arrayField
 import com.jrb.support.field
 import com.jrb.support.runTestApp
+import com.jrb.support.registerViaApi
 import com.jrb.support.toJson
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpMethod
@@ -20,7 +21,7 @@ class ContactMatchTest {
     private val password = "Passw0rd!"
 
     private suspend fun ApplicationTestBuilder.signUp(name: String, email: String, phone: String? = null): Session {
-        api(HttpMethod.Post, "/users/register", body = Fixtures.registerBody(name, email, password, phone))
+        registerViaApi(body = Fixtures.registerBody(name, email, password, phone))
         val json = api(HttpMethod.Post, "/users/login", body = Fixtures.loginBody(email, password)).bodyAsText().toJson()
         return Session(json.field("userId")!!, json.field("token")!!)
     }

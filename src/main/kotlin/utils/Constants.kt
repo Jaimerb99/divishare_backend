@@ -18,6 +18,9 @@ object Constants {
         const val EMAIL_RECOVERY_SUBJECT = "email_recovery_subject"
         const val EMAIL_RECOVERY_BODY = "email_recovery_body"
         const val RECOVERY_EMAIL_SENT = "recovery_email_sent"
+        const val EMAIL_VERIFICATION_SUBJECT = "email_verification_subject"
+        const val EMAIL_VERIFICATION_BODY = "email_verification_body"
+        const val EMAIL_VERIFICATION_SENT = "email_verification_sent"
         const val PIN_VALID = "pin_valid"
         const val PIN_INVALID = "pin_invalid"
         const val PASSWORD_RESET_SUCCESS = "password_reset_success"
@@ -62,6 +65,7 @@ object Constants {
         const val INVALID_GROUP_NAME = "invalid_group_name"
         const val INVALID_MEMBER_NAME = "invalid_member_name"
         const val INVALID_EMAIL = "invalid_email"
+        const val INVALID_EMAIL_DOMAIN = "invalid_email_domain"
         const val INVALID_NAME = "invalid_name"
         const val WEAK_PASSWORD = "weak_password"
         const val INVALID_PHONE = "invalid_phone"
@@ -158,6 +162,7 @@ object Constants {
         object LogMessages {
             const val REGISTRATION_EMAIL_EXISTS = "Registration attempt failed: Email already exists -> %s"
             const val REGISTRATION_SUCCESS = "User successfully registered -> %s"
+            const val REGISTRATION_CODE_SENT = "Registration code sent to -> %s"
             const val REGISTRATION_ERROR = "Critical database error while registering user: %s"
 
             const val LOGIN_USER_NOT_FOUND = "Login attempt failed: User not found -> %s"
@@ -182,6 +187,7 @@ object Constants {
             const val RECOVERY_USER_NOT_FOUND = "Recovery denied: User not found -> %s"
             const val RECOVERY_ERROR = "Critical error during password recovery for: %s"
             const val EMAIL_SENT_SUCCESS = "Recovery email successfully sent to -> %s"
+            const val EMAIL_NOT_CONFIGURED = "Mail is not configured. Message for %s: %s%n%s"
             const val EMAIL_SENT_ERROR = "Critical error sending email to: %s"
 
             const val PIN_GENERATED = "Generated recovery PIN for user -> %s"

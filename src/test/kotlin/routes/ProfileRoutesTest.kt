@@ -9,6 +9,7 @@ import com.jrb.support.field
 import com.jrb.support.items
 import com.jrb.support.newWorld
 import com.jrb.support.runTestApp
+import com.jrb.support.registerViaApi
 import com.jrb.support.toJson
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -28,7 +29,7 @@ class ProfileRoutesTest {
     private val password = "Passw0rd!"
 
     private suspend fun ApplicationTestBuilder.register(email: String, phone: String? = null): HttpResponse =
-        api(HttpMethod.Post, "/users/register", body = Fixtures.registerBody("Test User", email, password, phone))
+        registerViaApi(body = Fixtures.registerBody("Test User", email, password, phone))
 
     private suspend fun ApplicationTestBuilder.loginAs(email: String): Session {
         val json = api(HttpMethod.Post, "/users/login", body = Fixtures.loginBody(email, password)).bodyAsText().toJson()
@@ -75,9 +76,7 @@ class ProfileRoutesTest {
     fun `the duplicate phone message is localized`() = runTestApp {
         register("first@test.com", "+34666666666")
 
-        val res = api(
-            HttpMethod.Post, "/users/register",
-            body = Fixtures.registerBody("Other", "second@test.com", password, "+34666666666"),
+        val res = registerViaApi(body = Fixtures.registerBody("Other", "second@test.com", password, "+34666666666"),
             lang = "es",
         )
 

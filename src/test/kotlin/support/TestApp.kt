@@ -1,5 +1,6 @@
 package com.jrb.support
 
+import com.jrb.utils.EmailDomainCheck
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
@@ -13,6 +14,9 @@ import org.jetbrains.exposed.sql.transactions.TransactionManager
 
 fun runTestApp(block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
     TestDb.clean()
+    // No test depends on the DNS: every domain has a mail server unless a test says otherwise
+    EmailDomainCheck.enabled = true
+    EmailDomainCheck.hasMailServer = { true }
     environment {
         config = ApplicationConfig("application.yaml").mergeWith(
             MapApplicationConfig(
