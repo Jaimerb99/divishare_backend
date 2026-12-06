@@ -2,12 +2,15 @@ package com.jrb.services
 
 import com.jrb.db.GroupMembersTable
 import com.jrb.db.GroupsTable
+import com.jrb.db.PendingRegistrationsTable
 import com.jrb.db.RefreshTokensTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
 import com.jrb.db.UsersTable
 import com.jrb.models.ContactMatchDto
 import com.jrb.models.LoginRequest
+import com.jrb.models.ConfirmRegistrationRequest
 import com.jrb.models.LoginResult
+import com.jrb.models.RegistrationResult
 import com.jrb.models.RegisterRequest
 import com.jrb.models.UpdateProfileRequest
 import com.jrb.models.UserDto
@@ -16,6 +19,7 @@ import com.jrb.utils.AppLanguage
 import com.jrb.utils.AccountPolicy
 import com.jrb.utils.CredentialPolicy
 import com.jrb.utils.DuplicateEntityException
+import com.jrb.utils.EmailDomainCheck
 import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.ProfilePolicy
 import com.jrb.utils.rejectBadRequest
@@ -29,6 +33,7 @@ import org.jetbrains.exposed.sql.Op
 import org.jetbrains.exposed.sql.ResultRow
 import org.jetbrains.exposed.sql.SqlExpressionBuilder
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.less
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
 import org.jetbrains.exposed.sql.and
 import org.jetbrains.exposed.sql.or
@@ -50,16 +55,15 @@ class UserService {
     //  AUTHENTICATION (Register & Login)
     // ==========================================
 
-    suspend fun registerUser(request: RegisterRequest): Boolean {
+    // First step: nothing is created yet, the data waits for the code that is sent to the email.
+    // Returns false when the email already has an account.
+    suspend fun requestRegistrationCode(request: RegisterRequest, lang: AppLanguage): Boolean {
         CredentialPolicy.requireValidRegistration(request.email, request.name, request.password, request.phone)
+        EmailDomainCheck.requireDeliverable(request.email)
 
         return try {
             dbQuery {
-                val existingUser = UsersTable
-                    .select { UsersTable.email eq request.email }
-                    .singleOrNull()
-
-                if (existingUser != null) {
+                if (UsersTable.select { UsersTable.email eq request.email }.count() > 0) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.REGISTRATION_EMAIL_EXISTS.format(request.email))
                     return@dbQuery false
                 }
@@ -68,26 +72,88 @@ class UserService {
                     throw DuplicateEntityException(DuplicateErrorCode.PHONE_ALREADY_EXISTS)
                 }
 
-                val hashedPassword = BCrypt.hashpw(request.password, BCrypt.gensalt())
+                val now = System.currentTimeMillis()
+                PendingRegistrationsTable.deleteWhere { PendingRegistrationsTable.expiresAt less now }
 
-                val insertStatement = UsersTable.insert {
+                val pending = PendingRegistrationsTable.select { PendingRegistrationsTable.email eq request.email }.singleOrNull()
+                if (pending != null) {
+                    requirePinAllowed(pending[PendingRegistrationsTable.expiresAt], pending[PendingRegistrationsTable.attempts], now)
+                }
+
+                val numericPin = newPin()
+                // Whoever signs up again with the same address (the real owner, say) replaces the earlier attempt
+                PendingRegistrationsTable.deleteWhere { PendingRegistrationsTable.email eq request.email }
+                PendingRegistrationsTable.insert {
                     it[email] = request.email
-                    it[passwordHash] = hashedPassword
                     it[name] = request.name
+                    it[passwordHash] = BCrypt.hashpw(request.password, BCrypt.gensalt())
                     it[phone] = request.phone
-                    it[authProvider] = Constants.Auth.PROVIDER_LOCAL
+                    it[pin] = numericPin
+                    it[expiresAt] = now + Constants.Security.PIN_TTL_MS
+                    it[attempts] = 0
                 }
+                AppLogger.info(tag, Constants.Logging.LogMessages.REGISTRATION_CODE_SENT.format(request.email))
 
-                val isSuccess = insertStatement.insertedCount > 0
-                if (isSuccess) {
-                    AppLogger.info(tag, Constants.Logging.LogMessages.REGISTRATION_SUCCESS.format(request.email))
-                }
-                isSuccess
+                val subject = com.jrb.utils.Messages.get(Constants.Messages.EMAIL_VERIFICATION_SUBJECT, lang)
+                val body = com.jrb.utils.Messages.get(Constants.Messages.EMAIL_VERIFICATION_BODY, lang, numericPin)
+                emailService.sendEmail(request.email, subject, body)
+                true
             }
         } catch (e: Exception) {
             e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.REGISTRATION_ERROR.format(request.email), e)
             false
+        }
+    }
+
+    // Second step: the right code creates the account with the data of the first one
+    suspend fun registerUser(request: ConfirmRegistrationRequest): RegistrationResult {
+        return try {
+            dbQuery {
+                if (UsersTable.select { UsersTable.email eq request.email }.count() > 0) {
+                    return@dbQuery RegistrationResult.EmailTaken
+                }
+
+                val pending = PendingRegistrationsTable.select { PendingRegistrationsTable.email eq request.email }
+                    .singleOrNull() ?: return@dbQuery RegistrationResult.InvalidPin
+
+                val isCodeRight = matchesPin(
+                    storedPin = pending[PendingRegistrationsTable.pin],
+                    expiresAt = pending[PendingRegistrationsTable.expiresAt],
+                    attempts = pending[PendingRegistrationsTable.attempts],
+                    pin = request.pin,
+                    now = System.currentTimeMillis()
+                ) {
+                    PendingRegistrationsTable.update({ PendingRegistrationsTable.email eq request.email }) {
+                        it[attempts] = PendingRegistrationsTable.attempts + 1
+                    }
+                }
+                if (!isCodeRight) {
+                    AppLogger.warn(tag, Constants.Logging.LogMessages.PIN_VERIFICATION_FAILED.format(request.email))
+                    return@dbQuery RegistrationResult.InvalidPin
+                }
+
+                val phoneNumber = pending[PendingRegistrationsTable.phone]
+                if (phoneNumber != null && isPhoneTaken(phoneNumber)) {
+                    throw DuplicateEntityException(DuplicateErrorCode.PHONE_ALREADY_EXISTS)
+                }
+
+                UsersTable.insert {
+                    it[email] = request.email
+                    it[passwordHash] = pending[PendingRegistrationsTable.passwordHash]
+                    it[name] = pending[PendingRegistrationsTable.name]
+                    it[phone] = phoneNumber
+                    it[authProvider] = Constants.Auth.PROVIDER_LOCAL
+                }
+                PendingRegistrationsTable.deleteWhere { PendingRegistrationsTable.email eq request.email }
+
+                AppLogger.info(tag, Constants.Logging.LogMessages.REGISTRATION_SUCCESS.format(request.email))
+                RegistrationResult.Created(pending[PendingRegistrationsTable.name])
+            }
+        } catch (e: Exception) {
+            e.rethrowIfExpected()
+            AppLogger.error(tag, Constants.Logging.LogMessages.REGISTRATION_ERROR.format(request.email), e)
+            RegistrationResult.Failed
         }
     }
 
@@ -227,7 +293,7 @@ class UserService {
                 val now = System.currentTimeMillis()
                 requireRecoveryAllowed(userRow, now)
 
-                val numericPin = (Constants.Security.PIN_MIN..Constants.Security.PIN_MAX).random().toString()
+                val numericPin = newPin()
 
                 UsersTable.update({ UsersTable.email eq email }) {
                     it[resetPin] = numericPin
@@ -309,26 +375,35 @@ class UserService {
     }
 
     // A new code is refused while the previous one is fresh, or while a locked one has not expired yet.
-    // This also limits how many guesses can be made per hour and how many emails an account can receive.
-    private fun requireRecoveryAllowed(userRow: ResultRow, now: Long) {
-        val expiresAt = userRow[UsersTable.resetPinExpiresAt] ?: return
-        if (expiresAt <= now) return
+    // This also limits how many guesses can be made per hour and how many emails an address can receive.
+    private fun requireRecoveryAllowed(userRow: ResultRow, now: Long) =
+        requirePinAllowed(userRow[UsersTable.resetPinExpiresAt], userRow[UsersTable.resetPinAttempts], now)
+
+    private fun requirePinAllowed(expiresAt: Long?, attempts: Int, now: Long) {
+        if (expiresAt == null || expiresAt <= now) return
 
         val issuedAt = expiresAt - Constants.Security.PIN_TTL_MS
-        val isLocked = userRow[UsersTable.resetPinAttempts] >= Constants.Security.PIN_MAX_ATTEMPTS
+        val isLocked = attempts >= Constants.Security.PIN_MAX_ATTEMPTS
         if (isLocked || now - issuedAt < Constants.Security.PIN_RESEND_COOLDOWN_MS) {
             rejectTooManyRequests(Constants.Messages.RECOVERY_TOO_SOON)
         }
     }
 
-    // Compares the code in constant time and counts every wrong attempt; after PIN_MAX_ATTEMPTS the code
-    // is locked until it expires. MUST run inside a dbQuery block.
-    private fun checkPin(userRow: ResultRow, pin: String, now: Long): Boolean {
-        val storedPin = userRow[UsersTable.resetPin]
-        val expiresAt = userRow[UsersTable.resetPinExpiresAt]
+    private fun newPin(): String = (Constants.Security.PIN_MIN..Constants.Security.PIN_MAX).random().toString()
+
+    // Compares the code in constant time and counts every wrong attempt through [onWrongPin]; after
+    // PIN_MAX_ATTEMPTS the code is locked until it expires. MUST run inside a dbQuery block.
+    private fun matchesPin(
+        storedPin: String?,
+        expiresAt: Long?,
+        attempts: Int,
+        pin: String,
+        now: Long,
+        onWrongPin: () -> Unit
+    ): Boolean {
         if (storedPin == null || expiresAt == null || expiresAt <= now) return false
 
-        if (userRow[UsersTable.resetPinAttempts] >= Constants.Security.PIN_MAX_ATTEMPTS) {
+        if (attempts >= Constants.Security.PIN_MAX_ATTEMPTS) {
             rejectTooManyRequests(Constants.Messages.PIN_LOCKED)
         }
 
@@ -336,12 +411,20 @@ class UserService {
             storedPin.toByteArray(StandardCharsets.UTF_8),
             pin.toByteArray(StandardCharsets.UTF_8)
         )
-        if (!matches) {
-            UsersTable.update({ UsersTable.id eq userRow[UsersTable.id] }) {
-                it[resetPinAttempts] = UsersTable.resetPinAttempts + 1
-            }
-        }
+        if (!matches) onWrongPin()
         return matches
+    }
+
+    private fun checkPin(userRow: ResultRow, pin: String, now: Long): Boolean = matchesPin(
+        storedPin = userRow[UsersTable.resetPin],
+        expiresAt = userRow[UsersTable.resetPinExpiresAt],
+        attempts = userRow[UsersTable.resetPinAttempts],
+        pin = pin,
+        now = now
+    ) {
+        UsersTable.update({ UsersTable.id eq userRow[UsersTable.id] }) {
+            it[resetPinAttempts] = UsersTable.resetPinAttempts + 1
+        }
     }
 
     suspend fun deleteUser(email: String): Boolean {

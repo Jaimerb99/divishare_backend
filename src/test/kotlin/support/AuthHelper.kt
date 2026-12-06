@@ -6,9 +6,34 @@ import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.http.HttpMethod
+import io.ktor.http.isSuccess
+import io.ktor.client.statement.HttpResponse
 import io.ktor.server.testing.ApplicationTestBuilder
+import com.jrb.db.PendingRegistrationsTable
+import com.jrb.utils.CredentialPolicy
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.sql.update
 
 data class Session(val userId: String, val token: String, val bearer: String = "Bearer $token")
+
+// Both steps of the sign-up. The code is written straight into the database because no email is ever sent;
+// a rejected first step (weak password, taken email, ...) is returned as it is.
+suspend fun ApplicationTestBuilder.registerViaApi(body: String, lang: String? = null): HttpResponse {
+    val first = api(HttpMethod.Post, "/users/register-code", body = body, lang = lang)
+    if (!first.status.isSuccess()) return first
+
+    val email = CredentialPolicy.normalizeEmail(Json.parseToJsonElement(body).jsonObject.getValue("email").jsonPrimitive.content)
+    transaction {
+        PendingRegistrationsTable.update({ PendingRegistrationsTable.email eq email }) { it[pin] = TEST_PIN }
+    }
+    return api(HttpMethod.Post, "/users/register", body = """{"email":"$email","pin":"$TEST_PIN"}""", lang = lang)
+}
+
+const val TEST_PIN = "123456"
 
 // Registers a user through the real API and logs in to obtain a valid JWT
 suspend fun ApplicationTestBuilder.registerAndLogin(
@@ -19,15 +44,10 @@ suspend fun ApplicationTestBuilder.registerAndLogin(
 ): Session {
     val client = jsonClient()
 
-    client.post("/users/register") {
-        contentType(ContentType.Application.Json)
-        // Adjust the fields to match your RegisterRequest
-        setBody("""{"name":"$name","email":"$email","password":"$password"}""")
-    }
+    registerViaApi(Fixtures.registerBody(name, email, password))
 
     val auth = client.post("/users/login") {
         contentType(ContentType.Application.Json)
-        // Adjust the fields to match your LoginRequest
         setBody("""{"email":"$email","password":"$password","deviceId":"$deviceId"}""")
     }.body<AuthResponse>()
 

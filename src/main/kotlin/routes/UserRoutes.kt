@@ -6,7 +6,9 @@
 import com.jrb.models.LoginRequest
 import com.jrb.models.MatchContactsRequest
     import com.jrb.models.LogoutRequest
-    import com.jrb.models.LoginResult
+    import com.jrb.models.ConfirmRegistrationRequest
+import com.jrb.models.LoginResult
+import com.jrb.models.RegistrationResult
     import com.jrb.models.RefreshTokenRequest
     import com.jrb.models.RegisterRequest
     import com.jrb.models.RecoverPasswordRequest
@@ -30,17 +32,17 @@ import com.jrb.models.MatchContactsRequest
     fun Route.userRoutes(userService: UserService) {
         route("/users") {
 
-            post("/register") {
+            // First step: sends the code to the email. Nothing is created until it is entered in /register
+            post("/register-code") {
                 val request = call.receive<RegisterRequest>().normalized()
                 val lang = call.getLanguage()
-                val isRegistered = userService.registerUser(request)
 
-                if (isRegistered) {
+                if (userService.requestRegistrationCode(request, lang)) {
                     call.respond(
-                        HttpStatusCode.Created,
+                        HttpStatusCode.OK,
                         GenericResponse(
                             success = true,
-                            message = Messages.get(Constants.Messages.REGISTER_SUCCESS, lang, request.name)
+                            message = Messages.get(Constants.Messages.EMAIL_VERIFICATION_SENT, lang)
                         )
                     )
                 } else {
@@ -50,6 +52,34 @@ import com.jrb.models.MatchContactsRequest
                             success = false,
                             message = Messages.get(Constants.Messages.REGISTER_CONFLICT, lang)
                         )
+                    )
+                }
+            }
+
+            // Second step: the code creates the account
+            post("/register") {
+                val request = call.receive<ConfirmRegistrationRequest>().normalized()
+                val lang = call.getLanguage()
+
+                when (val result = userService.registerUser(request)) {
+                    is RegistrationResult.Created -> call.respond(
+                        HttpStatusCode.Created,
+                        GenericResponse(
+                            success = true,
+                            message = Messages.get(Constants.Messages.REGISTER_SUCCESS, lang, result.name)
+                        )
+                    )
+                    RegistrationResult.EmailTaken -> call.respond(
+                        HttpStatusCode.Conflict,
+                        GenericResponse(success = false, message = Messages.get(Constants.Messages.REGISTER_CONFLICT, lang))
+                    )
+                    RegistrationResult.InvalidPin -> call.respond(
+                        HttpStatusCode.Unauthorized,
+                        GenericResponse(success = false, message = Messages.get(Constants.Messages.PIN_INVALID, lang))
+                    )
+                    RegistrationResult.Failed -> call.respond(
+                        HttpStatusCode.InternalServerError,
+                        GenericResponse(success = false, message = Messages.get(Constants.Messages.ERROR_INTERNAL_SERVER, lang))
                     )
                 }
             }

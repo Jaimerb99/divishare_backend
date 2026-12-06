@@ -13,6 +13,7 @@ import com.jrb.support.field
 import com.jrb.support.items
 import com.jrb.support.newUser
 import com.jrb.support.runTestApp
+import com.jrb.support.registerViaApi
 import com.jrb.support.toJson
 import com.jrb.utils.Constants
 import com.jrb.utils.TokenManager
@@ -199,7 +200,7 @@ class AccountLifecycleTest {
         // The email can be registered again
         assertEquals(
             HttpStatusCode.Created,
-            api(HttpMethod.Post, "/users/register", body = Fixtures.registerBody("Leaver", "leaver@test.com", password)).status,
+            registerViaApi(body = Fixtures.registerBody("Leaver", "leaver@test.com", password)).status,
         )
     }
 
@@ -243,9 +244,7 @@ class AccountLifecycleTest {
         assertNull(anonymized[UsersTable.birthDate])
         assertNull(anonymized[UsersTable.gender])
 
-        val reuse = api(
-            HttpMethod.Post, "/users/register",
-            body = Fixtures.registerBody("New", "new@test.com", password, "+34666666666"),
+        val reuse = registerViaApi(body = Fixtures.registerBody("New", "new@test.com", password, "+34666666666"),
         )
         assertEquals(HttpStatusCode.Created, reuse.status)
     }

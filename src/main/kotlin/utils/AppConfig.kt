@@ -27,6 +27,9 @@ object AppConfig {
     val jwtIssuer = env("JWT_ISSUER", "http://localhost:8080/")
     val jwtAudience = env("JWT_AUDIENCE", "divishare-users")
 
+    // Refuses sign-ups whose email domain has no mail server (turn off with CHECK_EMAIL_DOMAINS=false)
+    val checkEmailDomains = env("CHECK_EMAIL_DOMAINS", "true") != "false"
+
     // Mail
     val mailHost = env("MAIL_HOST", "smtp.gmail.com")
     val mailPort = env("MAIL_PORT", "587")

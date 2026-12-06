@@ -7,6 +7,7 @@ import com.jrb.support.assertRejected
 import com.jrb.support.field
 import com.jrb.support.registerAndLogin
 import com.jrb.support.runTestApp
+import com.jrb.support.registerViaApi
 import com.jrb.support.toJson
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -24,7 +25,7 @@ class UserRoutesTest {
     private val password = "Passw0rd!"
 
     private suspend fun ApplicationTestBuilder.register(email: String, pw: String = password): HttpResponse =
-        api(HttpMethod.Post, "/users/register", body = Fixtures.registerBody("Test User", email, pw))
+        registerViaApi(body = Fixtures.registerBody("Test User", email, pw))
 
     private suspend fun ApplicationTestBuilder.login(
         email: String,
@@ -62,19 +63,19 @@ class UserRoutesTest {
 
     @Test
     fun `register with malformed JSON returns 400`() = runTestApp {
-        val res = api(HttpMethod.Post, "/users/register", body = "{ this is not json")
+        val res = api(HttpMethod.Post, "/users/register-code", body = "{ this is not json")
         assertEquals(HttpStatusCode.BadRequest, res.status)
     }
 
     @Test
     fun `register with an empty body returns 400`() = runTestApp {
-        val res = api(HttpMethod.Post, "/users/register", body = "")
+        val res = api(HttpMethod.Post, "/users/register-code", body = "")
         assertEquals(HttpStatusCode.BadRequest, res.status)
     }
 
     @Test
     fun `register with a missing field returns 400`() = runTestApp {
-        val res = api(HttpMethod.Post, "/users/register", body = """{"email":"nopass@test.com"}""")
+        val res = api(HttpMethod.Post, "/users/register-code", body = """{"email":"nopass@test.com"}""")
         assertEquals(HttpStatusCode.BadRequest, res.status)
     }
 

@@ -11,14 +11,14 @@
       "name": "Users",
       "item": [
         {
-          "name": "Register",
+          "name": "Register - step 1: send the code",
           "event": [
             {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('User registered (201)', () => pm.response.to.have.status(201));"
+                  "pm.test('Code sent (200)', () => pm.response.to.have.status(200));"
                 ]
               }
             }
@@ -44,6 +44,53 @@
               }
             },
             "url": {
+              "raw": "{{baseUrl}}/users/register-code",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "register-code"
+              ]
+            },
+            "description": "The phone is optional, must be in international format (+34600000001) and is unique: change `phone` (or remove the field) to register another user. The password needs 8 to 72 characters with an uppercase letter, a lowercase letter, a number and a special character. Nothing is created yet: a 6-digit code is emailed (without SMTP it appears in the server log). Asking again replaces the earlier attempt; one code per minute (429)."
+          },
+          "response": []
+        },
+        {
+          "name": "Register - step 2: confirm the code",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('User registered (201)', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{email}}\",\n  \"pin\": \"{{pin}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
               "raw": "{{baseUrl}}/users/register",
               "host": [
                 "{{baseUrl}}"
@@ -53,7 +100,7 @@
                 "register"
               ]
             },
-            "description": "The phone is optional, must be in international format (+34600000001) and is unique: change `phone` (or remove the field) to register another user. The password needs 8 to 72 characters with an uppercase letter, a lowercase letter, a number and a special character."
+            "description": "Set the collection variable `pin` with the code received by email. It creates the account with the data sent in step 1 (201). 401 wrong or expired code, 429 after 5 wrong attempts, 409 if the email already has an account. Then you can log in."
           },
           "response": []
         },
@@ -105,7 +152,8 @@
                 "users",
                 "login"
               ]
-            }
+            },
+            "description": "Returns 403 while the email has not been confirmed."
           },
           "response": []
         },

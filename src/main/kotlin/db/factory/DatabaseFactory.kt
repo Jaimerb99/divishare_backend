@@ -11,6 +11,7 @@ import com.jrb.db.GroupMembersTable
 import com.jrb.db.GroupsTable
 import com.jrb.db.RefreshTokensTable
 import com.jrb.db.SettlementsTable
+import com.jrb.db.PendingRegistrationsTable
 import com.jrb.db.UsersTable
 import com.jrb.utils.AppConfig
 import com.jrb.utils.TokenManager
@@ -64,6 +65,7 @@ object DatabaseFactory {
         transaction {
             SchemaUtils.create(
                 UsersTable,
+                PendingRegistrationsTable,
                 GroupsTable,
                 GroupMembersTable,
                 ExpensesTable,

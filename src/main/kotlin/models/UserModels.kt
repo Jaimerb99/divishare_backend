@@ -13,6 +13,20 @@ data class RegisterRequest(
     val phone: String? = null // International format, e.g. +34666666666
 )
 
+// Second step of the sign-up: the code that was sent to the email creates the account
+@Serializable
+data class ConfirmRegistrationRequest(
+    val email: String,
+    val pin: String
+)
+
+sealed class RegistrationResult {
+    data class Created(val name: String) : RegistrationResult()
+    object EmailTaken : RegistrationResult()
+    object InvalidPin : RegistrationResult()
+    object Failed : RegistrationResult()
+}
+
 // Public profile of the authenticated user
 @Serializable
 data class UserDto(
@@ -124,6 +138,7 @@ fun RegisterRequest.normalized() = copy(
     name = name.trim(),
     phone = ProfilePolicy.normalizePhone(phone)
 )
+fun ConfirmRegistrationRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email), pin = pin.trim())
 fun UpdateProfileRequest.normalized() = copy(
     name = name.trim(),
     phone = ProfilePolicy.normalizePhone(phone),

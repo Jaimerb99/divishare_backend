@@ -4,6 +4,7 @@ import com.jrb.db.UsersTable
 import com.jrb.support.Fixtures
 import com.jrb.support.api
 import com.jrb.support.runTestApp
+import com.jrb.support.registerViaApi
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -26,7 +27,7 @@ class PasswordRecoveryTest {
         expiresAt: Long = System.currentTimeMillis() + 600_000,
         attempts: Int = 0,
     ) {
-        api(HttpMethod.Post, "/users/register", body = Fixtures.registerBody("Recover User", email, oldPassword))
+        registerViaApi(body = Fixtures.registerBody("Recover User", email, oldPassword))
         transaction {
             UsersTable.update({ UsersTable.email eq email }) {
                 it[resetPin] = pin

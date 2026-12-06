@@ -160,6 +160,7 @@ database:
 | `MAIL_HOST`             | No            | `smtp.gmail.com`                             | SMTP host                                                              |
 | `MAIL_PORT`             | No            | `587`                                        | SMTP port (STARTTLS)                                                   |
 | `MAIL_SENDER`           | For recovery  | -                                            | SMTP account used to send emails                                       |
+| `CHECK_EMAIL_DOMAINS`   | No            | `true`                                       | Refuses sign-ups whose email domain has no mail server (DNS check, so made-up domains never get an email). It cannot tell if the mailbox exists |
 | `MAIL_PASSWORD`         | For recovery  | -                                            | SMTP password (Gmail: use an App Password)                             |
 | `CLOUDINARY_CLOUD_NAME` | For uploads   | -                                            | Cloudinary cloud name                                                  |
 | `CLOUDINARY_API_KEY`    | For uploads   | -                                            | Cloudinary API key                                                     |
@@ -435,6 +436,8 @@ erDiagram
 
 **`UsersTable`**: registered application users.
 
+**`PendingRegistrationsTable`**: sign-ups waiting for their email code (email, name, password hash, phone, code, expiry, attempts). The row is deleted when the account is created; expired ones are purged on the next request.
+
 | Field          | Type      | Description                                                                                                        |
 |----------------|-----------|--------------------------------------------------------------------------------------------------------------------|
 | `id`           | `UUID`    | Primary key (auto-generated)                                                                                       |
@@ -642,7 +645,8 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 
 | Method   | Endpoint                  | Auth | Description                                                                                                                                  |
 |:---------|:--------------------------|:----:|:---------------------------------------------------------------------------------------------------------------------------------------------|
-| `POST`   | `/users/register`         |  🌐  | Registers a new user                                                                                                                         |
+| `POST`   | `/users/register-code`    |  🌐  | First step of the sign-up (`RegisterRequest`): validates the data and emails a 6-digit code. No account is created yet; asking again replaces the earlier attempt (one code per minute) |
+| `POST`   | `/users/register`         |  🌐  | Second step: `email` + `pin` create the account with the data of the first step (`401` wrong or expired code, `429` after 5 wrong attempts, `409` email already registered) |
 | `POST`   | `/users/login`            |  🌐  | Authenticates and returns JWT + refresh token                                                                                                |
 | `POST`   | `/users/refresh`          |  🌐  | Issues a new JWT from a valid refresh token and device ID                                                                                    |
 | `POST`   | `/users/logout`           |  🔒  | Revokes the refresh token of the given `deviceId`; other devices keep their session                                                          |
