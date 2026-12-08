@@ -5,7 +5,7 @@ package com.jrb.utils
  * Values come from environment variables, with development defaults for local runs.
  */
 object AppConfig {
-    private val isProduction = System.getenv("APP_ENV") == "production"
+    val isProduction = System.getenv("APP_ENV") == "production"
 
     private fun env(name: String, default: String = ""): String =
         System.getenv(name)?.takeIf { it.isNotBlank() } ?: default

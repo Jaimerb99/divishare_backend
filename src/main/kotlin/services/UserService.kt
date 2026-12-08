@@ -59,6 +59,7 @@ class UserService {
     // Returns false when the email already has an account.
     suspend fun requestRegistrationCode(request: RegisterRequest, lang: AppLanguage): Boolean {
         CredentialPolicy.requireValidRegistration(request.email, request.name, request.password, request.phone)
+        ProfilePolicy.requireValidBirthDate(request.birthDate)
         EmailDomainCheck.requireDeliverable(request.email)
 
         return try {
@@ -88,6 +89,7 @@ class UserService {
                     it[name] = request.name
                     it[passwordHash] = BCrypt.hashpw(request.password, BCrypt.gensalt())
                     it[phone] = request.phone
+                    it[birthDate] = request.birthDate
                     it[pin] = numericPin
                     it[expiresAt] = now + Constants.Security.PIN_TTL_MS
                     it[attempts] = 0
@@ -143,6 +145,7 @@ class UserService {
                     it[passwordHash] = pending[PendingRegistrationsTable.passwordHash]
                     it[name] = pending[PendingRegistrationsTable.name]
                     it[phone] = phoneNumber
+                    it[birthDate] = pending[PendingRegistrationsTable.birthDate]
                     it[authProvider] = Constants.Auth.PROVIDER_LOCAL
                 }
                 PendingRegistrationsTable.deleteWhere { PendingRegistrationsTable.email eq request.email }

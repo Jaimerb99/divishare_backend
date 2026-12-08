@@ -58,7 +58,9 @@ data class UpdateGroupRequest(
 @Serializable
 data class CreateMemberRequest(
     val userId: String?,
-    val name: String
+    val name: String,
+    // Chosen by the client, so what it queued while offline already points at the member that will exist
+    val id: String? = null
 )
 
 @Serializable

@@ -188,6 +188,7 @@ object Constants {
             const val RECOVERY_ERROR = "Critical error during password recovery for: %s"
             const val EMAIL_SENT_SUCCESS = "Recovery email successfully sent to -> %s"
             const val EMAIL_NOT_CONFIGURED = "Mail is not configured. Message for %s: %s%n%s"
+            const val EMAIL_NOT_CONFIGURED_HIDDEN = "Mail is not configured, message for %s (%s) was not sent"
             const val EMAIL_SENT_ERROR = "Critical error sending email to: %s"
 
             const val PIN_GENERATED = "Generated recovery PIN for user -> %s"

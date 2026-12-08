@@ -5,6 +5,7 @@ import com.jrb.models.UploadAvatarRequest
 import com.jrb.services.UserService
 import com.jrb.models.UploadReceiptImageRequest
 import com.jrb.models.UploadResponse
+import com.jrb.services.ExpenseService
 import com.jrb.services.MediaService
 import com.jrb.utils.Constants
 import com.jrb.utils.ImageValidation
@@ -26,7 +27,7 @@ import io.ktor.server.routing.route
 
 private const val MEDIA_TAG = "MediaRoutes"
 
-fun Route.mediaRoutes(mediaService: MediaService, userService: UserService) {
+fun Route.mediaRoutes(mediaService: MediaService, userService: UserService, expenseService: ExpenseService) {
 
     authenticate(Constants.Security.AUTH_JWT_NAME) {
 
@@ -44,7 +45,9 @@ fun Route.mediaRoutes(mediaService: MediaService, userService: UserService) {
                 SecurityUtils.ensureUserCanAccessExpense(userId, expenseId, MEDIA_TAG)
 
                 val fileBytes = ImageValidation.decodeOrReject(request.base64Image)
-                call.respondUpload(mediaService, fileBytes, Constants.CloudinaryConfig.FOLDER_RECEIPTS, expenseId.toString())
+                call.respondUpload(mediaService, fileBytes, Constants.CloudinaryConfig.FOLDER_RECEIPTS, expenseId.toString()) { url ->
+                    expenseService.setReceiptUrl(expenseId, url)
+                }
             }
 
             get("/receipt/{expenseId}") {

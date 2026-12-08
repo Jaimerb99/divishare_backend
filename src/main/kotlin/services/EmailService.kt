@@ -20,8 +20,13 @@ class EmailService {
 
     suspend fun sendEmail(toEmail: String, subject: String, body: String): Boolean {
         if (AppConfig.mailSender.isBlank()) {
-            // Development without a mail account: the message goes to the log so the code can still be read
-            AppLogger.warn(tag, Constants.Logging.LogMessages.EMAIL_NOT_CONFIGURED.format(toEmail, subject, body))
+            // Only outside production the body (it carries the code) goes to the log so development works without a mail account
+            val message = if (AppConfig.isProduction) {
+                Constants.Logging.LogMessages.EMAIL_NOT_CONFIGURED_HIDDEN.format(toEmail, subject)
+            } else {
+                Constants.Logging.LogMessages.EMAIL_NOT_CONFIGURED.format(toEmail, subject, body)
+            }
+            AppLogger.warn(tag, message)
             return false
         }
         return withContext(Dispatchers.IO) {

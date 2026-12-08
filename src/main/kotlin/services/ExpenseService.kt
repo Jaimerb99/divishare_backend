@@ -16,6 +16,7 @@ import com.jrb.models.UpdateExpenseRequest
 import com.jrb.utils.AppLogger
 import com.jrb.utils.AuditUtils
 import com.jrb.utils.Constants
+import com.jrb.utils.LiveUpdates
 import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.SecurityUtils
@@ -272,6 +273,19 @@ class ExpenseService {
             e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.EXPENSE_UPDATE_ERROR.format(targetExpenseId), e)
             null
+        }
+    }
+
+    /** Sets the address of the uploaded receipt; the expense is touched so the other devices pick the change up. */
+    suspend fun setReceiptUrl(expenseId: UUID, url: String) {
+        dbQuery {
+            val groupId = ExpensesTable.select { (ExpensesTable.id eq expenseId) and ExpensesTable.deletedAt.isNull() }
+                .singleOrNull()?.get(ExpensesTable.groupId)
+            ExpensesTable.update({ (ExpensesTable.id eq expenseId) and ExpensesTable.deletedAt.isNull() }) {
+                it[receiptUrl] = url
+                it[updatedAt] = System.currentTimeMillis()
+            }
+            groupId?.let(LiveUpdates::groupChanged)
         }
     }
 

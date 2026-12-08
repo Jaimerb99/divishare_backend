@@ -594,7 +594,7 @@ Internally, login uses a `LoginResult` sealed class with the states `Success(use
 | `GroupDto`               | `id`, `name`, `currency`, `createdById`, `createdAt`, `updatedAt`, optional `deletedAt`, embedded `members` (`GroupMemberDto`, empty by default) |
 | `GroupMemberDto`         | `id`, `groupId`, `userId` (nullable: `null` for ghost users), `name`, `accountDeleted` (default `false`), optional `leftAt`, optional `avatarUrl`, `updatedAt`, optional `deletedAt` |
 | `CreateGroupRequest`     | `id` (client-generated), `name`, `currency`, `createdAt`, `initialMembers` (list of `CreateMemberRequest`)                                       |
-| `CreateMemberRequest`    | `userId` (nullable), `name`                                                                                                                      |
+| `CreateMemberRequest`    | `userId` (nullable), `name`, `id` (optional, client-generated; repeating the request with the same `id` adds nothing)                              |
 | `AddGroupMembersRequest` | `members`: list of `CreateMemberRequest`                                                                                                         |
 | `InvitationDto`          | `code`, `expiresAt`, `maxUses`, `uses`                                                                                                           |
 | `CreateInvitationRequest` | `maxUses`: how many people can use the code (1 to 12)                                                                                          |
@@ -645,7 +645,7 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 
 | Method   | Endpoint                  | Auth | Description                                                                                                                                  |
 |:---------|:--------------------------|:----:|:---------------------------------------------------------------------------------------------------------------------------------------------|
-| `POST`   | `/users/register-code`    |  🌐  | First step of the sign-up (`RegisterRequest`): validates the data and emails a 6-digit code. No account is created yet; asking again replaces the earlier attempt (one code per minute) |
+| `POST`   | `/users/register-code`    |  🌐  | First step of the sign-up (`RegisterRequest`: `name`, `email`, `password`, optional `phone` in international format and `birthDate` as `yyyy-MM-dd`): validates the data and emails a 6-digit code. No account is created yet; asking again replaces the earlier attempt (one code per minute) |
 | `POST`   | `/users/register`         |  🌐  | Second step: `email` + `pin` create the account with the data of the first step (`401` wrong or expired code, `429` after 5 wrong attempts, `409` email already registered) |
 | `POST`   | `/users/login`            |  🌐  | Authenticates and returns JWT + refresh token                                                                                                |
 | `POST`   | `/users/refresh`          |  🌐  | Issues a new JWT from a valid refresh token and device ID                                                                                    |
@@ -708,6 +708,14 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 | `GET`  | `/activity-logs/{groupId}` |  🔒  | Paginated audit trail of a group    |
 | `GET`  | `/currencies/sync`         |  🌐  | Latest exchange rates mapped to USD |
 | `GET`  | `/health`                  |  🌐  | Health check, returns `200 OK`      |
+
+### Live updates (`/live`)
+
+| Protocol  | Endpoint | Auth | Description                                                                  |
+|:----------|:---------|:----:|:-----------------------------------------------------------------------------|
+| WebSocket | `/live`  |  🔒  | Pushes `{"type":"group_changed","groupId":"…"}` to the members of a changed group |
+
+The device keeps the connection open while the app is in front and sends the `Authorization: Bearer` header in the handshake. The notice carries no data: the device asks for the news through the normal endpoints, so every permission check still applies. Changes made in a burst (about 300 ms) are announced once per group. Postman collections cannot store WebSocket requests: open a new *WebSocket* request in Postman (`ws://localhost:8080/live`, header `Authorization: Bearer {{token}}`) and make changes with a second user.
 
 ### Examples
 
@@ -893,6 +901,9 @@ Test helpers live in `src/test/kotlin/support`: `AuthHelper`, `Fixtures`, `Json`
 - `includeDeleted`: soft-deleted expenses disappear from default lists but are returned with `?includeDeleted=true`.
 - `since`: only records modified after the given timestamp are returned.
 - Invalid pagination values (`?page=-1`, `?limit=1000000`, `?page=abc`) never cause a `500`; the server falls back to safe limits.
+
+**Live updates**
+- A member connected to `/live` is told when someone else changes the group; an outsider receives nothing.
 
 **Data integrity**
 - Inserting the same member twice neither crashes the server nor duplicates records.

@@ -162,6 +162,21 @@ class GroupRoutesTest {
     }
 
     @Test
+    fun `a member keeps the id the client chose and repeating the request adds nothing`() = runTestApp {
+        val owner = newUser("owner")
+        val groupId = createGroup(owner)
+        val memberId = UUID.randomUUID().toString()
+        val body = """{"members":[{"userId":null,"name":"Aunt Rosa","id":"$memberId"}]}"""
+
+        assertEquals(HttpStatusCode.Created, api(HttpMethod.Post, "/groups/$groupId/members", owner, body).status)
+        assertEquals(HttpStatusCode.Created, api(HttpMethod.Post, "/groups/$groupId/members", owner, body).status)
+
+        val groups = myGroupsBody(owner)
+        assertTrue(groups.contains(memberId))
+        assertEquals(1, Regex("Aunt Rosa").findAll(groups).count())
+    }
+
+    @Test
     fun `adding an unknown user is rejected`() = runTestApp {
         val owner = newUser("owner")
         val groupId = createGroup(owner)
