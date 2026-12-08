@@ -12,7 +12,7 @@ object SettlementsTable : Table("settlements") {
 
     val amount = double("amount")
 
-    // E.g., "CASH", "TRANSFER" (Bizum), "WAIVED" (Invitado / Forgiven)
+    // "PAID" or "WAIVED" (the receiver forgives the debt, as when covering a guest)
     val method = varchar("method", 50)
 
     // Sync metadata

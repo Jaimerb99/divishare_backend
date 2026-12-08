@@ -52,6 +52,8 @@ Versions come from `gradle/libs.versions.toml`.
 
 Project coordinates: group `com.jrb`, version `1.0.0-SNAPSHOT`.
 
+**Why Exposed 0.45.0.** It is an older release than the rest of the dependencies and it was kept on purpose: the 0.4x line is the one with the classic DSL used all over the data layer (`select { }`, `update { }`, `Table`), and the later versions (0.5x and 1.0) changed those packages and signatures, so upgrading means rewriting every query without adding any feature the project needs. Queries are built with the DSL, so values always travel as statement parameters. Moving to the new API is listed as an improvement in [Known design decisions](#known-design-decisions).
+
 ## 3. Getting Started
 
 ### Prerequisites
@@ -69,9 +71,11 @@ docker run --name divishare-db \
   -e POSTGRES_PASSWORD=admin \
   -e POSTGRES_DB=divishare \
   -p 5432:5432 \
-  -v divishare-pgdata:/var/lib/postgresql \
-  -d postgres:18
+  -v divishare-pgdata:/var/lib/postgresql/data \
+  -d postgres:16
 ```
+
+> PostgreSQL 16 is used everywhere on purpose: this local container, the Docker Compose deployment (`postgres:16`) and the integration tests (`postgres:16-alpine`, Alpine only makes the image smaller). Running the same major version avoids surprises between development, tests and production.
 
 > `admin` / `admin` are development-only credentials. The schema is created automatically on startup, so no migration step is needed.
 
@@ -145,7 +149,7 @@ database:
 
 | Key               | Description                                                             |
 |:------------------|:------------------------------------------------------------------------|
-| `workers.enabled` | Set to `false` to skip starting the `CurrencyWorker` (useful in tests). |
+| `workers.enabled` | Set to `false` to skip starting both workers, `CurrencyWorker` and `AccountCleanupWorker` (useful in tests). |
 
 ### Environment variables
 
@@ -187,24 +191,28 @@ divishare_backend
 │   │   │   ├── main.kt              # application module (startup sequence)
 │   │   │   ├── db                   # Exposed tables
 │   │   │   │   ├── factory/DatabaseFactory
-│   │   │   │   ├── UsersTable.kt
-│   │   │   │   ├── GroupsTable, GroupMembersTable
+│   │   │   │   ├── UsersTable.kt    # UsersTable and RefreshTokensTable
+│   │   │   │   ├── PendingRegistrationsTable
+│   │   │   │   ├── GroupsTable, GroupMembersTable, GroupInvitationsTable
 │   │   │   │   ├── ExpensesTable, ExpenseSplitsTable
 │   │   │   │   ├── SettlementsTable
 │   │   │   │   ├── ExchangeRatesTable
 │   │   │   │   └── ActivityLogsTable
 │   │   │   ├── models               # DTOs (UserModels, GroupModels, ExpenseModels,
-│   │   │   │                        #   SettlementModels, MediaModels, CurrencyModels,
-│   │   │   │                        #   ActivityLogModels, PaginatedResponse)
+│   │   │   │                        #   SettlementModels, BalanceModels, MediaModels,
+│   │   │   │                        #   CurrencyModels, ActivityLogModels, PaginatedResponse)
 │   │   │   ├── plugins              # Routing.kt, Security.kt, Serialization.kt
-│   │   │   ├── routes               # User, Group, Expense, Settlement, Media,
-│   │   │   │                        #   ActivityLog and Currency routes
-│   │   │   ├── services             # User, Email, Group, Expense, Settlement,
-│   │   │   │                        #   Media and ActivityLog services
-│   │   │   ├── utils                # AppConfig, AppLogger, AuditUtils, AuthUtils.kt, Constants,
-│   │   │   │                        #   Exceptions.kt, Localization.kt, SecurityUtils,
+│   │   │   ├── routes               # User, Group, Expense, Settlement, Media, ActivityLog,
+│   │   │   │                        #   Currency and Live (WebSocket) routes
+│   │   │   ├── services             # User, Email, Group, Expense, Settlement, Balance,
+│   │   │   │                        #   Media and ActivityLog services, plus BalanceCalculator
+│   │   │   │                        #   and ExpenseSettlement (the rules both sides share)
+│   │   │   ├── utils                # AppConfig, AppLogger, AuditUtils, AuthUtils, Constants,
+│   │   │   │                        #   AccountPolicy, CredentialPolicy, ProfilePolicy,
+│   │   │   │                        #   RequestValidation, ImageValidation, EmailDomainCheck,
+│   │   │   │                        #   LiveUpdates, Exceptions, Localization, SecurityUtils,
 │   │   │   │                        #   TokenManager
-│   │   │   └── workers              # CurrencyWorker
+│   │   │   └── workers              # CurrencyWorker, AccountCleanupWorker
 │   │   └── resources
 │   │       ├── application.yaml
 │   │       ├── logback.xml
@@ -212,8 +220,10 @@ divishare_backend
 │   └── test
 │       └── kotlin
 │           ├── ServerTest
-│           ├── routes               # AccessControl, ActivityLog, Currency, Expense,
-│           │                        #   Group, Media, Settlement and User route tests
+│           ├── routes               # one file per area: access control, accounts, balance,
+│           │                        #   expenses, groups, invitations, live updates, media,
+│           │                        #   member removal, password recovery, profile, settlements...
+│           ├── services             # ExpenseSettlementTest
 │           └── support              # AuthHelper, Fixtures, Json, Request, Scenarios,
 │                                    #   TestApp, TestDb
 └── README.md
@@ -226,7 +236,7 @@ divishare_backend
 The entry point is `io.ktor.server.netty.EngineMain`, which loads the main module `com.jrb.MainKt.module`:
 
 1. **Database initialization:** `DatabaseFactory.init()` sets up the connection pool and creates the schema.
-2. **Background workers:** starts `CurrencyWorker` (unless `workers.enabled = false`).
+2. **Background workers:** starts `CurrencyWorker` and `AccountCleanupWorker` (unless `workers.enabled = false`).
 3. **Plugins:** configures Serialization, Security (JWT) and Routing.
 
 ### Layers
@@ -328,8 +338,25 @@ erDiagram
     String name
     String auth_provider
     String reset_pin "Nullable"
+    String phone "Nullable, unique"
+    String avatar_url "Nullable"
+    String birth_date "Nullable"
+    String gender "Nullable"
+    Long reset_pin_expires_at "Nullable"
+    Int reset_pin_attempts
     Boolean is_active
     Long deleted_at "Nullable"
+  }
+
+  PendingRegistrationsTable {
+    String email PK
+    String name
+    String password_hash
+    String phone "Nullable"
+    String birth_date "Nullable"
+    String pin
+    Long expires_at
+    Int attempts
   }
 
   RefreshTokensTable {
@@ -343,10 +370,21 @@ erDiagram
     UUID id PK
     String name
     String currency
+    String icon
     UUID created_by_id FK
     Long created_at
     Long updated_at
     Long deleted_at "Nullable"
+  }
+
+  GroupInvitationsTable {
+    UUID id PK
+    UUID group_id FK
+    String code UK
+    UUID created_by_id FK
+    Long expires_at
+    Int uses
+    Int max_uses
   }
 
   GroupMembersTable {
@@ -371,6 +409,7 @@ erDiagram
     Long created_at
     Long updated_at
     Long deleted_at "Nullable"
+    Long archived_at "Nullable"
   }
 
   ExpenseSplitsTable {
@@ -417,6 +456,9 @@ erDiagram
   UsersTable ||--o{ GroupMembersTable : "userId (nullable)"
   UsersTable ||--o{ RefreshTokensTable : "email"
   UsersTable ||--o{ ActivityLogsTable : "userId"
+  UsersTable ||--o{ GroupInvitationsTable : "createdById"
+
+  GroupsTable ||--o| GroupInvitationsTable : "groupId (at most one live)"
 
   GroupsTable ||--o{ GroupMembersTable : "groupId"
   GroupsTable ||--o{ ExpensesTable : "groupId"
@@ -430,13 +472,19 @@ erDiagram
   ExpensesTable ||--o{ ExpenseSplitsTable : "expenseId"
 ```
 
-`ExchangeRatesTable` is standalone.
+`ExchangeRatesTable` and `PendingRegistrationsTable` are standalone: a pending sign-up has no account yet, so it references nothing.
+
+### Known design decisions
+
+- **Amounts are `Double` in the database and in the JSON, but every calculation uses whole cents.** `BalanceCalculator` and `ExpenseSettlement` convert each amount with `round(amount * 100)` before adding anything, so balances never accumulate floating point error, and the apps do the same arithmetic with `Long` cents. Amounts are limited to two decimals when they are validated. The cleaner design is `NUMERIC(12,2)` columns or an integer number of cents; it was not done because it changes the API contract (JSON numbers) and every service at once, so it is listed as the main improvement.
+- **The schema is created by `SchemaUtils.create` plus idempotent `ALTER TABLE ... IF NOT EXISTS` statements** in `DatabaseFactory`, not by a migration tool. It is enough for a project with a single deployment; a tool such as Flyway would be the next step.
+- **Exposed 0.45.0** is kept on purpose, see [Tech Stack](#2-tech-stack).
 
 ### Identity & authentication
 
 **`UsersTable`**: registered application users.
 
-**`PendingRegistrationsTable`**: sign-ups waiting for their email code (email, name, password hash, phone, code, expiry, attempts). The row is deleted when the account is created; expired ones are purged on the next request.
+**`PendingRegistrationsTable`**: sign-ups waiting for their email code (email as primary key, name, password hash, phone, birth date, 6-digit `pin`, `expiresAt` and the number of wrong `attempts`). The row is deleted when the account is created; expired ones are purged on the next request.
 
 | Field          | Type      | Description                                                                                                        |
 |----------------|-----------|--------------------------------------------------------------------------------------------------------------------|
@@ -464,7 +512,7 @@ erDiagram
 
 ### Groups & members
 
-**`GroupInvitationsTable`**: the live invitation code of a group (at most one per group; purged by the cleanup worker once expired).
+**`GroupInvitationsTable`**: the live invitation code of a group (at most one per group; the `AccountCleanupWorker` deletes the expired ones, see [Background Jobs](#11-background-jobs)).
 
 | Field         | Type     | Description                                      |
 |---------------|----------|--------------------------------------------------|
@@ -483,6 +531,7 @@ erDiagram
 | `id`                      | `UUID`   | Primary key                       |
 | `name`                    | `String` | Group name                        |
 | `currency`                | `String` | Base currency code (3 chars)      |
+| `icon`                    | `String` | Icon key the apps draw for the group (up to 32 chars, `general` by default); changed with `PUT /groups/{id}` |
 | `createdById`             | `UUID`   | References `UsersTable` (creator) |
 | `createdAt` / `updatedAt` | `Long`   | Sync & audit metadata             |
 | `deletedAt`               | `Long?`  | Soft delete                       |
@@ -514,7 +563,8 @@ erDiagram
 | `category`                | `String`  | Expense category                                     |
 | `receiptUrl`              | `String?` | Optional receipt image URL                           |
 | `createdAt` / `updatedAt` | `Long`    | Sync metadata                                        |
-| `deletedAt`               | `Long?`   | Soft delete                                          |
+| `deletedAt`               | `Long?`   | Soft delete (the expense was not paid at all)        |
+| `archivedAt`              | `Long?`   | Set instead of `deletedAt` when a fully paid expense is deleted: it leaves the list but its amounts stay in the balances |
 
 **`ExpenseSplitsTable`**: who owes what for a given expense.
 
@@ -537,7 +587,7 @@ erDiagram
 | `payerId`                 | `UUID`   | References `GroupMembersTable` (who pays)     |
 | `receiverId`              | `UUID`   | References `GroupMembersTable` (who receives) |
 | `amount`                  | `Double` | Amount settled                                |
-| `method`                  | `String` | e.g. `PAID`, `WAIVED` ("guest"), `CASH`    |
+| `method`                  | `String` | `PAID` (money changed hands) or `WAIVED` (the receiver forgives the debt, which is also how a guest's share is covered). Any other text is stored but has no meaning |
 | `createdAt` / `updatedAt` | `Long`   | Sync metadata                                 |
 | `deletedAt`               | `Long?`  | Soft delete                                   |
 
@@ -558,7 +608,7 @@ erDiagram
 | `id`             | `UUID`    | Primary key                                             |
 | `groupId`        | `UUID`    | References `GroupsTable`                                |
 | `userId`         | `UUID`    | References `UsersTable` (registered user who acted)     |
-| `entityType`     | `String`  | `EXPENSE`, `SETTLEMENT`, `MEMBER`, `GROUP`              |
+| `entityType`     | `String`  | `EXPENSE`, `SETTLEMENT`, `MEMBER`, `GROUP`, `RECEIPT`   |
 | `entityId`       | `UUID`    | ID of the affected entity                               |
 | `action`         | `String`  | `CREATE`, `UPDATE`, `DELETE`, `JOIN`, `LEAVE`           |
 | `changesSummary` | `String?` | JSON text with the changes (e.g. `{"field": "amount"}`) |
@@ -654,8 +704,8 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 | `PUT`    | `/users/me`               |  🔒  | Updates `name`, `phone`, `birthDate` and `gender` (the email cannot be changed) |
 | `POST`   | `/users/match-contacts`   |  🔒  | Finds which phones and emails from the device contacts belong to active accounts (max 500 keys) |
 | `POST`   | `/users/recover-password` |  🌐  | Generates and emails a 6-digit recovery PIN                                                                                                  |
-| `POST`   | `/users/verify-pin`       |  🌐  | Validates the recovery PIN                                                                                                                   |
-| `POST`   | `/users/reset-password`   |  🌐  | Sets a new password using the validated PIN                                                                                                  |
+| `POST`   | `/users/verify-pin`       |  🌐  | Checks the PIN without using it up (a wrong one counts as an attempt; only `reset-password` clears it). The mobile app calls it as soon as the sixth digit is typed, so the person knows the code is right before choosing a password |
+| `POST`   | `/users/reset-password`   |  🌐  | Sets the new password with the PIN, which is checked again here, signs the account out of every device and reactivates it if it was pending deletion. This is the call that really changes the password |
 | `DELETE` | `/users`                  |  🔒  | Soft-deletes the authenticated user (email taken from the JWT); see the 30-day grace period in [Business Logic](#10-business-logic-services) |
 
 ### Groups (`/groups`)
@@ -837,15 +887,16 @@ Keeps the exchange rate table up to date so expenses can be converted across cur
 
 ### `AccountCleanupWorker`
 
-Housekeeping for sessions and deleted accounts.
+Housekeeping for sessions, invitations and deleted accounts.
 
 - **Scheduler:** `SingleThreadScheduledExecutor`, first run one minute after startup
 - **Frequency:** every **24 hours**
 - **Steps:**
   1. Deletes the refresh tokens whose `expiresAt` has passed.
-  2. Anonymizes every account deleted more than **30 days** ago (`Constants.User.GRACE_PERIOD_DAYS`): email becomes `deleted_<userId>@deleted.divishare.local`, the name becomes `Deleted User`, and the password hash and reset PIN are cleared.
-  3. The memberships of that user keep their place in the group (balances and history are preserved) but are renamed to `Deleted User` and flagged with `accountDeleted = true`, so clients can show a localized label. Both the member and the group get a new `updatedAt` so clients pick the change up in their next incremental sync.
-  4. Removes the user's avatar from Cloudinary beforehand. A failure there is logged and does not stop the anonymization.
+  2. Deletes the group invitations whose `expiresAt` has passed.
+  3. Anonymizes every account deleted more than **30 days** ago (`Constants.User.GRACE_PERIOD_DAYS`): email becomes `deleted_<userId>@deleted.divishare.local`, the name becomes `Deleted User`, and the password hash and reset PIN are cleared.
+  4. The memberships of that user keep their place in the group (balances and history are preserved) but are renamed to `Deleted User` and flagged with `accountDeleted = true`, so clients can show a localized label. Both the member and the group get a new `updatedAt` so clients pick the change up in their next incremental sync.
+  5. Removes the user's avatar from Cloudinary beforehand. A failure there is logged and does not stop the anonymization.
 - Accounts are anonymized, not physically deleted, because groups, members and audit entries reference them. The original email becomes free to register again.
 - One transaction per account, so a failure on one account does not block the rest. The job never throws, so a failed pass does not cancel the following ones.
 - Can be disabled with `workers.enabled = false`; tests build the worker with a fake `removeAvatar` and trigger a pass with `runOnce(now)`.
@@ -931,6 +982,6 @@ Test helpers live in `src/test/kotlin/support`: `AuthHelper`, `Fixtures`, `Json`
 
 ## 14. License
 
-Released under the [MIT License](LICENSE). You are free to use, copy, modify and distribute this code, as long as the copyright notice and license text are kept (that is, the original author is credited).
+Released under the [Apache License 2.0](LICENSE), the same as the mobile app, so the whole project has one license. You are free to use, copy, modify and distribute this code, as long as the license text and copyright notices are kept; the license also includes an explicit patent grant.
 
 This project was created for research and learning purposes and as a portfolio piece.
