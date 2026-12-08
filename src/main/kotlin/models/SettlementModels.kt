@@ -13,7 +13,7 @@ data class SettlementDto(
     val payerId: String,
     val receiverId: String,
     val amount: Double,
-    val method: String, // e.g., "CASH", "BIZUM", "WAIVED"
+    val method: String, // "PAID" or "WAIVED" (the debt is forgiven)
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null
