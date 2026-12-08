@@ -28,5 +28,6 @@ object AuditUtils {
             it[this.changesSummary] = changesSummary
             it[this.createdAt] = timestamp
         }
+        LiveUpdates.groupChanged(groupId)
     }
 }

@@ -69,7 +69,10 @@ class GroupService {
                 val creatorName = UsersTable
                     .select { UsersTable.id eq authenticatedUserId }
                     .single()[UsersTable.name]
-                val creator = CreateMemberRequest(userId = authenticatedUserId.toString(), name = creatorName)
+                val ownEntry = request.initialMembers.firstOrNull { it.userId == authenticatedUserId.toString() }
+                val creator = CreateMemberRequest(
+                    userId = authenticatedUserId.toString(), name = creatorName, id = ownEntry?.id
+                )
                 val otherMembers = request.initialMembers.filterNot { it.userId == creator.userId }
 
                 val registeredUserIds = otherMembers.mapNotNull { it.userId }
@@ -619,6 +622,12 @@ class GroupService {
         now: Long,
         memberId: UUID = UUID.randomUUID()
     ): GroupMemberDto {
+        val chosenId = memberReq.id?.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
+        // A repeated request must not fail because the member it created before is already there
+        chosenId?.let { id ->
+            GroupMembersTable.select { (GroupMembersTable.id eq id) and (GroupMembersTable.groupId eq groupId) }
+                .singleOrNull()?.let { return it.toMemberDto() }
+        }
         RequestValidation.requireValidPersonName(
             memberReq.name, Constants.Validation.MEMBER_NAME_MAX_LENGTH, Constants.Messages.INVALID_MEMBER_NAME
         )
@@ -637,7 +646,7 @@ class GroupService {
                         GroupMembersTable.deletedAt.isNotNull()
             }.singleOrNull()
         }
-        val effectiveId = removedMember?.get(GroupMembersTable.id) ?: memberId
+        val effectiveId = removedMember?.get(GroupMembersTable.id) ?: chosenId ?: memberId
 
         if (removedMember != null) {
             GroupMembersTable.update({ GroupMembersTable.id eq effectiveId }) {

@@ -86,6 +86,7 @@ object DatabaseFactory {
             exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(512)")
             exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_date VARCHAR(10)")
             exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS gender VARCHAR(20)")
+            exec("ALTER TABLE pending_registrations ADD COLUMN IF NOT EXISTS birth_date VARCHAR(10)")
             exec("CREATE UNIQUE INDEX IF NOT EXISTS users_phone_unique ON users (phone)")
             exec("ALTER TABLE group_invitations ADD COLUMN IF NOT EXISTS uses INTEGER NOT NULL DEFAULT 0")
             exec("ALTER TABLE group_invitations ADD COLUMN IF NOT EXISTS max_uses INTEGER NOT NULL DEFAULT 10")

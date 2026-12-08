@@ -69,6 +69,23 @@ class EmailVerificationTest {
     }
 
     @Test
+    fun `phone and birth date given at sign-up end up in the profile`() = runTestApp {
+        api(HttpMethod.Post, "/users/register-code", body = Fixtures.registerBody("New User", email, password, "+34600111222", "1990-05-17"))
+        setPin()
+        assertEquals(HttpStatusCode.Created, confirm().status)
+        val row = transaction { UsersTable.select { UsersTable.email eq email }.single() }
+        assertEquals("+34600111222", row[UsersTable.phone])
+        assertEquals("1990-05-17", row[UsersTable.birthDate])
+    }
+
+    @Test
+    fun `an invalid birth date is refused before any code is sent`() = runTestApp {
+        val response = api(HttpMethod.Post, "/users/register-code", body = Fixtures.registerBody("New User", email, password, null, "2999-01-01"))
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        assertEquals(0, pendingCount())
+    }
+
+    @Test
     fun `a wrong code is rejected and counted`() = runTestApp {
         requestCode()
         setPin()

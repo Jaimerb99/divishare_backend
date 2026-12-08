@@ -1,0 +1,74 @@
+package com.jrb.utils
+
+import com.jrb.db.GroupMembersTable
+import com.jrb.db.factory.DatabaseFactory.dbQuery
+import io.ktor.websocket.DefaultWebSocketSession
+import io.ktor.websocket.Frame
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.isNull
+import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.select
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+private const val TAG = "LiveUpdates"
+
+// Changes made in a burst reach the devices as one notice, after the transaction that made them has committed
+private const val COALESCE_MS = 300L
+
+/**
+ * Tells the connected devices that a group changed, so they ask for the news instead of waiting to be opened.
+ * The notice only names the group; the data still travels through the normal, authorized endpoints.
+ */
+object LiveUpdates {
+
+    private val connections = ConcurrentHashMap<UUID, MutableSet<DefaultWebSocketSession>>()
+    private val pendingGroups = ConcurrentHashMap.newKeySet<UUID>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    fun register(userId: UUID, session: DefaultWebSocketSession) {
+        connections.computeIfAbsent(userId) { ConcurrentHashMap.newKeySet() }.add(session)
+    }
+
+    fun unregister(userId: UUID, session: DefaultWebSocketSession) {
+        connections[userId]?.remove(session)
+    }
+
+    /** Safe to call from inside a transaction: nothing is sent until it has had time to commit. */
+    fun groupChanged(groupId: UUID) {
+        if (connections.values.none { it.isNotEmpty() }) return
+        if (!pendingGroups.add(groupId)) return
+        scope.launch {
+            delay(COALESCE_MS)
+            pendingGroups.remove(groupId)
+            deliver(groupId)
+        }
+    }
+
+    private suspend fun deliver(groupId: UUID) {
+        try {
+            val members = dbQuery {
+                GroupMembersTable
+                    .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
+                    .mapNotNull { it[GroupMembersTable.userId] }
+            }
+            val notice = noticeOf(groupId)
+            members.flatMap { connections[it].orEmpty() }.forEach { session ->
+                try {
+                    session.outgoing.send(Frame.Text(notice))
+                } catch (e: Exception) {
+                    AppLogger.warn(TAG, "A device could not be reached: ${e.message}")
+                }
+            }
+        } catch (e: Exception) {
+            AppLogger.error(TAG, "The live notice for group $groupId failed", e)
+        }
+    }
+
+    fun noticeOf(groupId: UUID): String = """{"type":"group_changed","groupId":"$groupId"}"""
+}

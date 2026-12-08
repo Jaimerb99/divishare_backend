@@ -23,6 +23,7 @@ dependencies {
     implementation(ktorLibs.server.contentNegotiation)
     implementation(ktorLibs.server.core)
     implementation(ktorLibs.server.netty)
+    implementation(ktorLibs.server.websockets)
     implementation(libs.ktor.server.status.pages)
 
     implementation(libs.exposed.core)
@@ -38,6 +39,7 @@ dependencies {
 
     testImplementation(kotlin("test"))
     testImplementation(ktorLibs.server.testHost)
+    testImplementation(ktorLibs.client.websockets)
     testImplementation(libs.bundles.testing)
 
     // Cloudinary

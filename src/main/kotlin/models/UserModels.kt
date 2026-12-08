@@ -10,7 +10,8 @@ data class RegisterRequest(
     val email: String,
     val name: String,
     val password: String,
-    val phone: String? = null // International format, e.g. +34666666666
+    val phone: String? = null, // International format, e.g. +34666666666
+    val birthDate: String? = null // ISO yyyy-MM-dd
 )
 
 // Second step of the sign-up: the code that was sent to the email creates the account
@@ -136,7 +137,8 @@ sealed class LoginResult {
 fun RegisterRequest.normalized() = copy(
     email = CredentialPolicy.normalizeEmail(email),
     name = name.trim(),
-    phone = ProfilePolicy.normalizePhone(phone)
+    phone = ProfilePolicy.normalizePhone(phone),
+    birthDate = ProfilePolicy.normalizeText(birthDate)
 )
 fun ConfirmRegistrationRequest.normalized() = copy(email = CredentialPolicy.normalizeEmail(email), pin = pin.trim())
 fun UpdateProfileRequest.normalized() = copy(

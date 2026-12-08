@@ -5,6 +5,7 @@ import com.jrb.routes.activityLogRoutes
 import com.jrb.routes.currencyRoutes
 import com.jrb.routes.expenseRoutes
 import com.jrb.routes.groupRoutes
+import com.jrb.routes.liveRoutes
 import com.jrb.routes.mediaRoutes
 import com.jrb.routes.settlementRoutes
 import com.jrb.routes.userRoutes
@@ -25,6 +26,10 @@ import io.ktor.server.application.*
 import io.ktor.server.plugins.statuspages.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.pingPeriod
+import io.ktor.server.websocket.timeout
+import kotlin.time.Duration.Companion.seconds
 
 fun Application.configureRouting() {
     val userService = UserService()
@@ -34,6 +39,12 @@ fun Application.configureRouting() {
     val settlementService = SettlementService()
     val activityLogService = ActivityLogService()
     val mediaService = MediaService()
+
+    // A ping every so often tells a dead connection from a quiet one
+    install(WebSockets) {
+        pingPeriod = 30.seconds
+        timeout = 20.seconds
+    }
 
     install(StatusPages) {
 
@@ -97,7 +108,8 @@ fun Application.configureRouting() {
         groupRoutes(groupService, balanceService)
         settlementRoutes(settlementService)
         activityLogRoutes(activityLogService)
-        mediaRoutes(mediaService, userService)
+        mediaRoutes(mediaService, userService, expenseService)
+        liveRoutes()
         get("/health") { call.respond(HttpStatusCode.OK, "OK") }
     }
 }

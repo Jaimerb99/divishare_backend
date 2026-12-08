@@ -17,11 +17,12 @@ object Fixtures {
 
     // ------------------------------------------------------------------ users
 
-    fun registerBody(name: String, email: String, password: String, phone: String? = null): String = buildJsonObject {
+    fun registerBody(name: String, email: String, password: String, phone: String? = null, birthDate: String? = null): String = buildJsonObject {
         put("name", name)
         put("email", email)
         put("password", password)
         if (phone != null) put("phone", phone)
+        if (birthDate != null) put("birthDate", birthDate)
     }.toString()
 
     fun matchContactsBody(vararg keys: String): String = buildJsonObject {

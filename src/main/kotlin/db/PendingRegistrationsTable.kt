@@ -9,6 +9,7 @@ object PendingRegistrationsTable : Table("pending_registrations") {
     val name = varchar("name", 128)
     val passwordHash = varchar("password_hash", 128)
     val phone = varchar("phone", 20).nullable()
+    val birthDate = varchar("birth_date", 10).nullable()
     val pin = varchar("pin", 6)
     val expiresAt = long("expires_at")
     val attempts = integer("attempts").default(0)

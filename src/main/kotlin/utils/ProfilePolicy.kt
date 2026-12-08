@@ -33,10 +33,14 @@ object ProfilePolicy {
         }
     }
 
+    fun requireValidBirthDate(birthDate: String?) {
+        if (birthDate != null && !isValidBirthDate(birthDate)) rejectBadRequest(Constants.Messages.INVALID_BIRTH_DATE)
+    }
+
     fun requireValidProfile(name: String, phone: String?, birthDate: String?, gender: String?) {
         RequestValidation.requireValidPersonName(name, Constants.Validation.USER_NAME_MAX_LENGTH, Constants.Messages.INVALID_NAME)
         requireValidPhone(phone)
-        if (birthDate != null && !isValidBirthDate(birthDate)) rejectBadRequest(Constants.Messages.INVALID_BIRTH_DATE)
+        requireValidBirthDate(birthDate)
         if (gender != null && gender !in GENDERS) rejectBadRequest(Constants.Messages.INVALID_GENDER)
     }
 }
