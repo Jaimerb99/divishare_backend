@@ -92,6 +92,18 @@ class GroupService {
                     action = Constants.Audit.ACTION_CREATE,
                     timestamp = now
                 )
+                // The people added together with the group are in the log too, apart from its creator
+                memberDtos.filter { it.userId != authenticatedUserId.toString() }.forEach { member ->
+                    AuditUtils.logAction(
+                        groupId = newGroupId,
+                        userId = authenticatedUserId,
+                        entityType = Constants.Audit.ENTITY_MEMBER,
+                        entityId = UUID.fromString(member.id),
+                        action = Constants.Audit.ACTION_CREATE,
+                        timestamp = now,
+                        changesSummary = member.name
+                    )
+                }
 
                 AppLogger.info(tag, Constants.Logging.LogMessages.GROUP_CREATE_SUCCESS.format(request.id))
 
@@ -239,8 +251,9 @@ class GroupService {
                         userId = authenticatedUserId,
                         entityType = Constants.Audit.ENTITY_MEMBER,
                         entityId = UUID.fromString(dto.id),
-                        action = Constants.Audit.ACTION_JOIN,
-                        timestamp = now
+                        action = Constants.Audit.ACTION_CREATE,
+                        timestamp = now,
+                        changesSummary = dto.name
                     )
 
                     dto
@@ -260,6 +273,14 @@ class GroupService {
         return try {
             dbQuery {
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+                // Only who created the group sends people away, and never themself: leaving is another action
+                val creatorId = GroupsTable.select { GroupsTable.id eq targetGroupId }.single()[GroupsTable.createdById]
+                if (creatorId != authenticatedUserId) throw SecurityException(Constants.Messages.UNAUTHORIZED_ACCESS)
+                val memberRow = GroupMembersTable.select {
+                    (GroupMembersTable.id eq memberIdToRemove) and (GroupMembersTable.groupId eq targetGroupId) and
+                            GroupMembersTable.deletedAt.isNull()
+                }.singleOrNull() ?: rejectNotFound(Constants.Messages.MEMBER_NOT_FOUND)
+                if (memberRow[GroupMembersTable.userId] == authenticatedUserId) throw SecurityException(Constants.Messages.UNAUTHORIZED_ACCESS)
                 val now = System.currentTimeMillis()
 
                 val updatedRows = GroupMembersTable.update({
@@ -277,8 +298,9 @@ class GroupService {
                         userId = authenticatedUserId,
                         entityType = Constants.Audit.ENTITY_MEMBER,
                         entityId = memberIdToRemove,
-                        action = Constants.Audit.ACTION_LEAVE,
-                        timestamp = now
+                        action = Constants.Audit.ACTION_DELETE,
+                        timestamp = now,
+                        changesSummary = memberRow[GroupMembersTable.name]
                     )
                     AppLogger.info(tag, Constants.Logging.LogMessages.MEMBER_REMOVE_SUCCESS.format(memberIdToRemove, targetGroupId))
                     true

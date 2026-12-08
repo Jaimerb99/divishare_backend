@@ -15,8 +15,9 @@ import com.jrb.models.PaginatedResponse
 import com.jrb.models.UpdateExpenseRequest
 import com.jrb.utils.AppLogger
 import com.jrb.utils.AuditUtils
+import com.jrb.db.SettlementsTable
 import com.jrb.utils.Constants
-import com.jrb.utils.LiveUpdates
+import com.jrb.utils.rejectConflict
 import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.SecurityUtils
@@ -87,7 +88,8 @@ class ExpenseService {
                     entityType = Constants.Audit.ENTITY_EXPENSE,
                     entityId = newExpenseId,
                     action = Constants.Audit.ACTION_CREATE,
-                    timestamp = now
+                    timestamp = now,
+                    changesSummary = request.description
                 )
 
                 AppLogger.info(tag, Constants.Logging.LogMessages.EXPENSE_CREATE_SUCCESS.format(request.id))
@@ -183,6 +185,7 @@ class ExpenseService {
                         createdAt = expenseRow[ExpensesTable.createdAt],
                         updatedAt = expenseRow[ExpensesTable.updatedAt],
                         deletedAt = expenseRow[ExpensesTable.deletedAt],
+                        archivedAt = expenseRow[ExpensesTable.archivedAt],
                         splits = splits
                     )
                 }
@@ -221,6 +224,9 @@ class ExpenseService {
                     rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
                 }
 
+                // A paid-off expense is closed: it is only kept for the balances
+                if (expenseRow[ExpensesTable.archivedAt] != null) rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
+
                 val targetGroupId = expenseRow[ExpensesTable.groupId]
                 val paidById = expenseRow[ExpensesTable.paidById]
 
@@ -251,8 +257,21 @@ class ExpenseService {
                     entityType = Constants.Audit.ENTITY_EXPENSE,
                     entityId = targetExpenseId,
                     action = Constants.Audit.ACTION_UPDATE,
-                    timestamp = now
+                    timestamp = now,
+                    changesSummary = request.description
                 )
+                // Taking the picture off an expense is worth a line of its own
+                if (expenseRow[ExpensesTable.receiptUrl] != null && request.receiptUrl == null) {
+                    AuditUtils.logAction(
+                        groupId = targetGroupId,
+                        userId = authenticatedUserId,
+                        entityType = Constants.Audit.ENTITY_RECEIPT,
+                        entityId = targetExpenseId,
+                        action = Constants.Audit.ACTION_DELETE,
+                        timestamp = now,
+                        changesSummary = request.description
+                    )
+                }
 
                 AppLogger.info(tag, Constants.Logging.LogMessages.EXPENSE_UPDATE_SUCCESS.format(targetExpenseId))
 
@@ -277,15 +296,24 @@ class ExpenseService {
     }
 
     /** Sets the address of the uploaded receipt; the expense is touched so the other devices pick the change up. */
-    suspend fun setReceiptUrl(expenseId: UUID, url: String) {
+    suspend fun setReceiptUrl(userId: UUID, expenseId: UUID, url: String) {
         dbQuery {
-            val groupId = ExpensesTable.select { (ExpensesTable.id eq expenseId) and ExpensesTable.deletedAt.isNull() }
-                .singleOrNull()?.get(ExpensesTable.groupId)
-            ExpensesTable.update({ (ExpensesTable.id eq expenseId) and ExpensesTable.deletedAt.isNull() }) {
+            val row = ExpensesTable.select { (ExpensesTable.id eq expenseId) and ExpensesTable.deletedAt.isNull() }
+                .singleOrNull() ?: return@dbQuery
+            val now = System.currentTimeMillis()
+            ExpensesTable.update({ ExpensesTable.id eq expenseId }) {
                 it[receiptUrl] = url
-                it[updatedAt] = System.currentTimeMillis()
+                it[updatedAt] = now
             }
-            groupId?.let(LiveUpdates::groupChanged)
+            AuditUtils.logAction(
+                groupId = row[ExpensesTable.groupId],
+                userId = userId,
+                entityType = Constants.Audit.ENTITY_RECEIPT,
+                entityId = expenseId,
+                action = if (row[ExpensesTable.receiptUrl] == null) Constants.Audit.ACTION_CREATE else Constants.Audit.ACTION_UPDATE,
+                timestamp = now,
+                changesSummary = row[ExpensesTable.description]
+            )
         }
     }
 
@@ -307,15 +335,28 @@ class ExpenseService {
 
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
 
-                val updatedRows = ExpensesTable.update({ ExpensesTable.id eq targetExpenseId }) {
-                    it[deletedAt] = now
-                    it[updatedAt] = now
+                val status = settlementStatusOf(targetGroupId, targetExpenseId)
+                if (status == ExpenseSettlement.Status.PARTIAL) rejectConflict(Constants.Messages.EXPENSE_PARTLY_SETTLED)
+
+                // A paid-off expense only leaves the list: what it moved between people stays in the balances
+                val updatedRows = if (status == ExpenseSettlement.Status.SETTLED) {
+                    ExpensesTable.update({ ExpensesTable.id eq targetExpenseId }) {
+                        it[archivedAt] = now
+                        it[updatedAt] = now
+                    }
+                } else {
+                    ExpensesTable.update({ ExpensesTable.id eq targetExpenseId }) {
+                        it[deletedAt] = now
+                        it[updatedAt] = now
+                    }
                 }
 
                 if (updatedRows > 0) {
-                    ExpenseSplitsTable.update({ ExpenseSplitsTable.expenseId eq targetExpenseId }) {
-                        it[deletedAt] = now
-                        it[updatedAt] = now
+                    if (status != ExpenseSettlement.Status.SETTLED) {
+                        ExpenseSplitsTable.update({ ExpenseSplitsTable.expenseId eq targetExpenseId }) {
+                            it[deletedAt] = now
+                            it[updatedAt] = now
+                        }
                     }
 
                     AuditUtils.logAction(
@@ -324,7 +365,8 @@ class ExpenseService {
                         entityType = Constants.Audit.ENTITY_EXPENSE,
                         entityId = targetExpenseId,
                         action = Constants.Audit.ACTION_DELETE,
-                        timestamp = now
+                        timestamp = now,
+                        changesSummary = expenseRow[ExpensesTable.description]
                     )
 
                     AppLogger.info(tag, Constants.Logging.LogMessages.EXPENSE_DELETE_SUCCESS.format(targetExpenseId))
@@ -338,6 +380,34 @@ class ExpenseService {
             AppLogger.error(tag, Constants.Logging.LogMessages.EXPENSE_DELETE_ERROR.format(targetExpenseId), e)
             false
         }
+    }
+
+    // MUST be called inside a dbQuery block
+    private fun settlementStatusOf(groupId: UUID, expenseId: UUID): ExpenseSettlement.Status {
+        val expenses = ExpensesTable
+            .select { (ExpensesTable.groupId eq groupId) and ExpensesTable.deletedAt.isNull() }
+            .toList()
+        val sharesByExpense = ExpenseSplitsTable
+            .select { (ExpenseSplitsTable.expenseId inList expenses.map { it[ExpensesTable.id] }) and ExpenseSplitsTable.deletedAt.isNull() }
+            .groupBy { it[ExpenseSplitsTable.expenseId] }
+        val debts = expenses.map { row ->
+            ExpenseSettlement.Debt(
+                expenseId = row[ExpensesTable.id],
+                createdAt = row[ExpensesTable.createdAt],
+                creditorId = row[ExpensesTable.paidById],
+                owedCents = sharesByExpense[row[ExpensesTable.id]].orEmpty()
+                    .associate { it[ExpenseSplitsTable.owedById] to BalanceCalculator.toCents(it[ExpenseSplitsTable.amount]) }
+            )
+        }
+        val payments = SettlementsTable
+            .select { (SettlementsTable.groupId eq groupId) and SettlementsTable.deletedAt.isNull() }
+            .map {
+                ExpenseSettlement.Payment(
+                    it[SettlementsTable.payerId], it[SettlementsTable.receiverId],
+                    BalanceCalculator.toCents(it[SettlementsTable.amount])
+                )
+            }
+        return ExpenseSettlement.statusOf(expenseId, debts, payments)
     }
 
     private fun insertSplitsAndGetDtos(

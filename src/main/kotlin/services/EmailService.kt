@@ -16,10 +16,16 @@ import javax.mail.internet.MimeMessage
 
 class EmailService {
 
+    companion object {
+        // Switched off by the tests, so running them never sends a real message from the mail account
+        @Volatile
+        var deliveryEnabled: Boolean = true
+    }
+
     private val tag = Constants.Logging.EMAIL_SERVICE_TAG
 
     suspend fun sendEmail(toEmail: String, subject: String, body: String): Boolean {
-        if (AppConfig.mailSender.isBlank()) {
+        if (!deliveryEnabled || AppConfig.mailSender.isBlank()) {
             // Only outside production the body (it carries the code) goes to the log so development works without a mail account
             val message = if (AppConfig.isProduction) {
                 Constants.Logging.LogMessages.EMAIL_NOT_CONFIGURED_HIDDEN.format(toEmail, subject)

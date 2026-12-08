@@ -1,5 +1,6 @@
 package com.jrb.support
 
+import com.jrb.services.EmailService
 import com.jrb.utils.EmailDomainCheck
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -16,6 +17,9 @@ fun runTestApp(block: suspend ApplicationTestBuilder.() -> Unit) = testApplicati
     TestDb.clean()
     // No test depends on the DNS: every domain has a mail server unless a test says otherwise
     EmailDomainCheck.enabled = true
+    // The codes are written straight into the database, so the tests never need a real email; sending is only
+    // switched on on purpose, with TEST_SEND_EMAILS=true (and then to an address of yours, see EmailDeliveryTest)
+    EmailService.deliveryEnabled = System.getenv("TEST_SEND_EMAILS") == "true"
     EmailDomainCheck.hasMailServer = { true }
     environment {
         config = ApplicationConfig("application.yaml").mergeWith(

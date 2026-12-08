@@ -18,6 +18,8 @@ data class ExpenseDto(
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null,
+    // Set when a paid-off expense was taken off the list; it still counts in the balances
+    val archivedAt: Long? = null,
     // We send the splits nested inside the expense so the app doesn't have to fetch them separately
     val splits: List<ExpenseSplitDto> = emptyList()
 )

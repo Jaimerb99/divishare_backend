@@ -44,6 +44,7 @@ object Constants {
         const val MEMBER_ADD_FAILED = "member_add_failed"
         const val MEMBER_REMOVE_FAILED = "member_remove_failed"
         const val EXPENSE_NOT_FOUND = "expense_not_found"
+        const val EXPENSE_PARTLY_SETTLED = "expense_partly_settled"
         const val EXPENSE_UPDATE_FAILED = "expense_update_failed"
         const val EXPENSE_DELETE_FAILED = "expense_delete_failed"
 
@@ -280,6 +281,7 @@ object Constants {
         const val ENTITY_MEMBER = "MEMBER"
         const val ENTITY_EXPENSE = "EXPENSE"
         const val ENTITY_SETTLEMENT = "SETTLEMENT"
+        const val ENTITY_RECEIPT = "RECEIPT"
 
         const val ACTION_CREATE = "CREATE"
         const val ACTION_UPDATE = "UPDATE"

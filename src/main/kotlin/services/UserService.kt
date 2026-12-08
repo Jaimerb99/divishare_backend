@@ -18,6 +18,7 @@ import com.jrb.models.ResetPasswordRequest
 import com.jrb.utils.AppLanguage
 import com.jrb.utils.AccountPolicy
 import com.jrb.utils.CredentialPolicy
+import com.jrb.utils.LiveUpdates
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.EmailDomainCheck
 import com.jrb.utils.DuplicateErrorCode
@@ -540,6 +541,7 @@ class UserService {
         dbQuery {
             UsersTable.update({ UsersTable.id eq userId }) { it[UsersTable.avatarUrl] = avatarUrl }
         }
+        LiveUpdates.userChanged(userId)
     }
 
     // The members of the user that were showing the account name follow the new one. Members with another name
@@ -562,6 +564,7 @@ class UserService {
         }
         // Clients sync groups incrementally through updatedAt
         GroupsTable.update({ GroupsTable.id inList groupIds }) { it[updatedAt] = now }
+        groupIds.forEach(LiveUpdates::groupChanged)
     }
 
     // MUST be called inside a dbQuery block
