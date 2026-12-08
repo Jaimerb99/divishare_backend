@@ -665,7 +665,7 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 | `POST`   | `/groups`                              |  🔒  | Creates a group with initial members |
 | `GET`    | `/groups`                              |  🔒  | Lists the groups the user belongs to |
 | `POST`   | `/groups/{groupId}/members`            |  🔒  | Adds members (registered or ghost)   |
-| `DELETE` | `/groups/{groupId}/members/{memberId}` |  🔒  | Removes a member                     |
+| `DELETE` | `/groups/{groupId}/members/{memberId}` |  🔒  | Removes a member. Only the creator of the group can, and never themself |
 | `PUT`    | `/groups/{groupId}`                    |  🔒  | Updates the name and icon of a group |
 | `POST`   | `/groups/{groupId}/leave`              |  🔒  | The caller leaves and stays as a former member with the same name and records (`leftAt` is set). If they are the last registered member the group is deleted |
 | `POST`   | `/groups/{groupId}/invitation`         |  🔒  | Creates an invitation code (valid 12 h) for the number of people in `maxUses` (1 to 12); it replaces the previous code, which stops working |
@@ -681,7 +681,12 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 | `POST`   | `/expenses`             |  🔒  | Creates an expense with its splits                                       |
 | `GET`    | `/expenses/{groupId}`   |  🔒  | Paginated list. Query params: `page`, `limit`, `includeDeleted`, `since` |
 | `PUT`    | `/expenses/{expenseId}` |  🔒  | Updates an expense and replaces all its splits                           |
-| `DELETE` | `/expenses/{expenseId}` |  🔒  | Soft-deletes an expense and its splits                                   |
+| `DELETE` | `/expenses/{expenseId}` |  🔒  | Deletes an expense by how much of it has been paid (see below)           |
+
+**Deleting an expense.** Payments are not tied to an expense, so they are given out in order: what one person paid another covers the oldest expenses between them first.
+- Nobody has paid it: it is soft-deleted and the balances change.
+- Everybody has paid it in full: it is archived (`archivedAt`). It leaves the list on the app but still counts in the balances, so nothing people owe changes. An archived expense cannot be edited.
+- Some have paid and others have not: `409` (`expense_partly_settled`); it can be deleted once it is paid in full.
 
 ### Settlements (`/settlements`)
 
@@ -705,7 +710,7 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 
 | Method | Endpoint                   | Auth | Description                         |
 |:-------|:---------------------------|:----:|:------------------------------------|
-| `GET`  | `/activity-logs/{groupId}` |  🔒  | Paginated audit trail of a group    |
+| `GET`  | `/activity-logs/{groupId}` |  🔒  | Paginated audit trail of a group. `changesSummary` carries the name the entry is about (expense, member) |
 | `GET`  | `/currencies/sync`         |  🌐  | Latest exchange rates mapped to USD |
 | `GET`  | `/health`                  |  🌐  | Health check, returns `200 OK`      |
 
@@ -865,6 +870,20 @@ Integration tests start a real Ktor server and a real PostgreSQL database, so en
 ```bash
 ./gradlew test
 ```
+
+### Emails in tests
+
+By default the tests never send an email: `runTestApp` switches the delivery off, because the codes are written straight into the database. To test the real mail service on purpose:
+
+```bash
+# Everything, sending the emails the tests trigger (they go to made-up addresses: avoid it)
+TEST_SEND_EMAILS=true ./gradlew test
+
+# Only one real message, to an address of yours
+TEST_SEND_EMAILS=true TEST_MAIL_TO=you@example.com ./gradlew test --tests "*EmailDeliveryTest*"
+```
+
+The mail account comes from `MAIL_SENDER` and `MAIL_PASSWORD` as usual.
 
 ### Tooling
 

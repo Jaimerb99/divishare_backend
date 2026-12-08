@@ -46,7 +46,7 @@ fun Route.mediaRoutes(mediaService: MediaService, userService: UserService, expe
 
                 val fileBytes = ImageValidation.decodeOrReject(request.base64Image)
                 call.respondUpload(mediaService, fileBytes, Constants.CloudinaryConfig.FOLDER_RECEIPTS, expenseId.toString()) { url ->
-                    expenseService.setReceiptUrl(expenseId, url)
+                    expenseService.setReceiptUrl(userId, expenseId, url)
                 }
             }
 

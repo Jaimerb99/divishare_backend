@@ -82,6 +82,7 @@ object DatabaseFactory {
                 "ALTER TABLE groups ADD COLUMN IF NOT EXISTS icon " +
                         "VARCHAR($GROUP_ICON_MAX_LENGTH) NOT NULL DEFAULT '$DEFAULT_GROUP_ICON'"
             )
+            exec("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS archived_at BIGINT")
             exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(20)")
             exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(512)")
             exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_date VARCHAR(10)")

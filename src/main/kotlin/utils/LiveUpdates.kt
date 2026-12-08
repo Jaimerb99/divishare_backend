@@ -50,6 +50,23 @@ object LiveUpdates {
         }
     }
 
+    /** The picture or the name of a person is shown in every group they are in. */
+    fun userChanged(userId: UUID) {
+        if (connections.values.none { it.isNotEmpty() }) return
+        scope.launch {
+            try {
+                dbQuery {
+                    GroupMembersTable
+                        .select { (GroupMembersTable.userId eq userId) and GroupMembersTable.deletedAt.isNull() }
+                        .map { it[GroupMembersTable.groupId] }
+                        .distinct()
+                }.forEach(::groupChanged)
+            } catch (e: Exception) {
+                AppLogger.error(TAG, "The live notice for user $userId failed", e)
+            }
+        }
+    }
+
     private suspend fun deliver(groupId: UUID) {
         try {
             val members = dbQuery {

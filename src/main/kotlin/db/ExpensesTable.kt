@@ -21,6 +21,9 @@ object ExpensesTable : Table("expenses") {
     val updatedAt = long("updated_at")
     val deletedAt = long("deleted_at").nullable()
 
+    // A paid-off expense that was taken off the list: it still counts in the balances
+    val archivedAt = long("archived_at").nullable()
+
     override val primaryKey = PrimaryKey(id)
 
 }
