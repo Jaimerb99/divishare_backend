@@ -178,12 +178,35 @@ class UserRoutesTest {
     }
 
     @Test
-    fun `a refresh token can only be used once`() = runTestApp {
+    fun `a refresh token still works when the answer with the new one was lost`() = runTestApp {
+        register("lost@test.com")
+        val old = login("lost@test.com").bodyAsText().toJson().field("refreshToken")!!
+
+        assertEquals(HttpStatusCode.OK, refresh("lost@test.com", "device-1", old).status)
+        assertEquals(HttpStatusCode.OK, refresh("lost@test.com", "device-1", old).status)
+    }
+
+    @Test
+    fun `a refresh token stops working once the new one is used`() = runTestApp {
         register("rotate@test.com")
         val old = login("rotate@test.com").bodyAsText().toJson().field("refreshToken")!!
+        val new = refresh("rotate@test.com", "device-1", old).bodyAsText().toJson().field("refreshToken")!!
 
-        assertEquals(HttpStatusCode.OK, refresh("rotate@test.com", "device-1", old).status)
+        assertEquals(HttpStatusCode.OK, refresh("rotate@test.com", "device-1", new).status)
         assertEquals(HttpStatusCode.Unauthorized, refresh("rotate@test.com", "device-1", old).status)
+    }
+
+    @Test
+    fun `logging out invalidates the current and the previous refresh token`() = runTestApp {
+        register("logout2@test.com")
+        val old = login("logout2@test.com").bodyAsText().toJson().field("refreshToken")!!
+        val renewed = refresh("logout2@test.com", "device-1", old).bodyAsText().toJson()
+        api(HttpMethod.Post, "/users/logout", body = """{"deviceId":"device-1"}""") {
+            headers.append("Authorization", "Bearer ${renewed.field("token")}")
+        }
+
+        assertEquals(HttpStatusCode.Unauthorized, refresh("logout2@test.com", "device-1", old).status)
+        assertEquals(HttpStatusCode.Unauthorized, refresh("logout2@test.com", "device-1", renewed.field("refreshToken")!!).status)
     }
 
     @Test

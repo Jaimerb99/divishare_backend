@@ -26,7 +26,7 @@ Backend service for **DiviShare**, an expense-splitting application. Built with 
 Key design decisions:
 
 - **Offline-first:** for creation requests (groups, expenses, settlements) the **mobile client generates the UUIDs** and sends them to the server. This lets the app create records locally while offline and sync them once the connection is restored. The server rejects already-existing IDs with a `DuplicateEntityException`.
-- **Incremental sync:** every synced table carries `updatedAt` / `deletedAt` metadata (soft deletes). List endpoints accept `since` and `includeDeleted` parameters so clients only download what changed.
+- **Incremental sync:** every synced table carries `updatedAt` / `deletedAt` metadata (soft deletes). `GET /expenses/{groupId}` accepts `since` and `includeDeleted` so clients only download what changed. `GET /groups`, `GET /settlements/{groupId}` and `GET /activity-logs/{groupId}` always return the full list (`GroupService.getGroupsForUser` supports both parameters, but the route does not pass them yet).
 - **Ghost users:** group members can be people without a registered account (`userId = null`), so they still take part in the group's math.
 - **Audit trail:** every create / update / delete / join action in groups, expenses and settlements is recorded in an activity log.
 - **Authorization by membership:** sensitive actions verify that the caller belongs to the group.
@@ -253,6 +253,8 @@ The entry point is `io.ktor.server.netty.EngineMain`, which loads the main modul
 
 Ktor's `StatusPages` catches `RequestRejectedException`, `BadRequestException`, `DuplicateEntityException`, `SecurityException` and `Throwable`, and returns a localized `GenericResponse` JSON instead of raw stack traces (e.g. `400 Bad Request`, `403 Forbidden`, `409 Conflict`).
 
+Some errors are answered directly by the routes and are **not** wrapped in `GenericResponse`: an unreadable body or path id (`400`), a service that returned no result (`500` with a `*_failed` key, `404 expense_not_found` on delete) and the token checks of `getAuthenticatedUserIdOrRespond` send the localized message as a plain text body. Clients should read `message` from JSON and fall back to the raw text (the mobile app does).
+
 ```json
 {
   "success": false,
@@ -265,7 +267,7 @@ Status codes used by the API:
 | Code  | When                                                                                                   |
 |:------|:-------------------------------------------------------------------------------------------------------|
 | `400` | Malformed JSON, invalid ids, blank or too long names, amount <= 0, inconsistent splits, weak password, invalid email, invalid base64 |
-| `401` | Missing or invalid token, wrong credentials, wrong or expired recovery PIN                             |
+| `401` | Missing or invalid token, wrong credentials, wrong or expired code in `register` or `verify-pin` (`reset-password` answers a wrong PIN with `400`) |
 | `403` | The caller is not an active member of the group (expenses, settlements, receipts, members)             |
 | `404` | Unknown group, member, expense, settlement or user                                                     |
 | `409` | Duplicate email or phone, or member already in the group                                               |
@@ -316,7 +318,7 @@ Almost every route is protected by Ktor JWT authentication (`Constants.Security.
 Authorization: Bearer <jwt>
 ```
 
-Access tokens are short-lived (15 minutes) and carry these claims: `aud`, `iss`, `email`, `userId` and `exp`. On every request the account behind the token must still exist and not be deleted, so deleting an account invalidates its access tokens immediately. Clients renew them with `POST /users/refresh` using a refresh token and their `deviceId`; refresh tokens are rotated on use and expire after 90 days without being used (each refresh renews the period).
+Access tokens are short-lived (15 minutes) and carry these claims: `aud`, `iss`, `email`, `userId` and `exp`. On every request the account behind the token must still exist and not be deleted, so deleting an account invalidates its access tokens immediately. Clients renew them with `POST /users/refresh` using a refresh token and their `deviceId`; refresh tokens are rotated on use and expire after 90 days without being used (each refresh renews the period). Only their SHA-256 hash is stored. The previous token keeps working until the new one is used, for at most 72 hours, so an answer lost on its way does not close the session; a database failure answers `500`, never `401`.
 
 ## 7. Database
 
@@ -476,7 +478,7 @@ erDiagram
 
 ### Known design decisions
 
-- **Amounts are `Double` in the database and in the JSON, but every calculation uses whole cents.** `BalanceCalculator` and `ExpenseSettlement` convert each amount with `round(amount * 100)` before adding anything, so balances never accumulate floating point error, and the apps do the same arithmetic with `Long` cents. Amounts are limited to two decimals when they are validated. The cleaner design is `NUMERIC(12,2)` columns or an integer number of cents; it was not done because it changes the API contract (JSON numbers) and every service at once, so it is listed as the main improvement.
+- **Amounts are `Double` in the database and in the JSON, but every calculation uses whole cents.** `BalanceCalculator` and `ExpenseSettlement` convert each amount with `round(amount * 100)` before adding anything, so balances never accumulate floating point error, and the apps do the same arithmetic with `Long` cents. Validation only checks that an amount is finite, greater than zero and at most 1,000,000,000 (and that the shares add up to the total within half a cent); more decimals are accepted and rounded when converted to cents. The cleaner design is `NUMERIC(12,2)` columns or an integer number of cents; it was not done because it changes the API contract (JSON numbers) and every service at once, so it is listed as the main improvement.
 - **The schema is created by `SchemaUtils.create` plus idempotent `ALTER TABLE ... IF NOT EXISTS` statements** in `DatabaseFactory`, not by a migration tool. It is enough for a project with a single deployment; a tool such as Flyway would be the next step.
 - **Exposed 0.45.0** is kept on purpose, see [Tech Stack](#2-tech-stack).
 
@@ -507,7 +509,9 @@ erDiagram
 |------------|----------|--------------------------------------------|
 | `email`    | `String` | References `UsersTable.email` (part of PK) |
 | `deviceId` | `String` | Unique device identifier (part of PK)      |
-| `token`    | `String` | The refresh token                          |
+| `token`    | `String` | SHA-256 hash of the refresh token          |
+| `previousToken` | `String?` | Hash of the token it replaced, still accepted for 72 hours |
+| `renewedAt` | `Long` | When it was replaced |
 | `expiresAt`| `Long`   | Expiry in Unix ms: 90 days from the last login or refresh (sliding) |
 
 ### Groups & members
@@ -689,7 +693,7 @@ Internally, login uses a `LoginResult` sealed class with the states `Success(use
 
 ## 9. API Reference
 
-Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
+Legend: 🌐 public, 🔒 requires `Bearer` JWT. Responses are JSON, except `/health` (`OK` as text) and the route-level errors described in [Error handling](#error-handling).
 
 ### Users & authentication (`/users`)
 
@@ -699,6 +703,7 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. All responses are JSON.
 | `POST`   | `/users/register`         |  🌐  | Second step: `email` + `pin` create the account with the data of the first step (`401` wrong or expired code, `429` after 5 wrong attempts, `409` email already registered) |
 | `POST`   | `/users/login`            |  🌐  | Authenticates and returns JWT + refresh token                                                                                                |
 | `POST`   | `/users/refresh`          |  🌐  | Issues a new JWT from a valid refresh token and device ID                                                                                    |
+| `GET`    | `/legal/{page}`           |  🌐  | Public web pages (`privacidad`, `terminos`, `eliminar-cuenta`) that the app and Google Play link to. The files are in `resources/legal` |
 | `POST`   | `/users/logout`           |  🔒  | Revokes the refresh token of the given `deviceId`; other devices keep their session                                                          |
 | `GET`    | `/users/me`               |  🔒  | Returns the profile of the authenticated user (`UserDto`) |
 | `PUT`    | `/users/me`               |  🔒  | Updates `name`, `phone`, `birthDate` and `gender` (the email cannot be changed) |
@@ -863,10 +868,10 @@ Services orchestrate database transactions (wrapped in `dbQuery` blocks), enforc
 | Service              | Responsibilities                                                                                                                                                                                                                                                                                                                                                                                                 |
 |:---------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `UserService`        | Passwords hashed with **BCrypt** (unique salt); JWT refresh token rotation and validation; 3-step password recovery (generate numeric PIN, validate PIN, reset password); **soft delete** of accounts (`isActive = false` + `deletedAt`) with a 30-day grace period; at login, a deactivated account must reset its password to be reactivated, and one past the grace period is reported as permanently deleted and can no longer recover its password (`AccountPolicy`); refresh tokens expire after 90 days and `/users/logout` revokes the one of a device |
-| `EmailService`       | Sends transactional emails (e.g. recovery PINs) with `javax.mail` over SMTP with TLS                                                                                                                                                                                                                                                                                                                             |
+| `EmailService`       | Sends the sign-up codes and recovery PINs with `javax.mail` over SMTP with STARTTLS. Without `MAIL_SENDER` (or in tests) nothing is sent and, outside production, the message with the code is written to the log; `register-code` still answers `200`                                                                                                                                                                                                                                                                                                                             |
 | `GroupService`       | Creates groups and manages memberships; supports ghost users (`null` userId); prevents adding the same registered user twice to a group                                                                                                                                                                                                                                                                          |
 | `ExpenseService`     | Aborts on duplicate expense/split IDs (`DuplicateEntityException`); pagination with SQL `LIMIT`/`OFFSET`; `includeDeleted` and `since` for sync; updates replace the old splits atomically in one transaction                                                                                                                                                                                                    |
-| `SettlementService`  | Debt repayments with the same pagination and soft-delete mechanics as expenses                                                                                                                                                                                                                                                                                                                                   |
+| `SettlementService`  | Debt repayments with pagination (`page`, `limit`, no `since`/`includeDeleted`) and soft deletes. The payer/receiver rule applies when a payment is created; editing or deleting one only requires being a member of the group                                                                                                                                                                                                                                                                                                                                   |
 | `MediaService`       | Cloudinary integration; uses the entity UUID as `public_id` (so re-uploading overwrites the image); returns secure HTTPS URLs                                                                                                                                                                                                                                                                                    |
 | `ActivityLogService` | Returns the paginated audit trail; entries are written via `AuditUtils`                                                                                                                                                                                                                                                                                                                                          |
 
@@ -964,7 +969,7 @@ Test helpers live in `src/test/kotlin/support`: `AuthHelper`, `Fixtures`, `Json`
 
 **JWT & auth flows**
 - Tampered JWT signatures are rejected with `401`.
-- Refresh tokens are single-use; reusing one returns `401`.
+- A refresh token stops working once the token that replaced it is used, or after 72 hours; then it returns `401`.
 - Logging in on a second device issues a separate refresh token without invalidating the first device's session.
 
 **Offline-first sync & pagination**

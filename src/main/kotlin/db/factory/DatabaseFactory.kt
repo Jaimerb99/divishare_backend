@@ -24,6 +24,9 @@ import org.jetbrains.exposed.sql.SchemaUtils
 import org.jetbrains.exposed.sql.transactions.experimental.newSuspendedTransaction
 import org.jetbrains.exposed.sql.transactions.transaction
 
+// 32 random bytes in Base64 without padding, see TokenManager.generateRefreshToken
+private const val PLAIN_REFRESH_TOKEN_LENGTH = 43
+
 object DatabaseFactory {
 
     private var connectedUrl: String? = null
@@ -105,6 +108,13 @@ object DatabaseFactory {
             // Rows created before the expiry existed get a full period from now, so nobody is logged out
             exec("ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS expires_at BIGINT NOT NULL DEFAULT 0")
             exec("UPDATE refresh_tokens SET expires_at = ${TokenManager.refreshTokenExpiresAt()} WHERE expires_at = 0")
+            exec("ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS previous_token VARCHAR(512)")
+            exec("ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS renewed_at BIGINT NOT NULL DEFAULT 0")
+            // Tokens stored as they were (43 characters) become their hash (64), so nobody has to sign in again
+            exec(
+                "UPDATE refresh_tokens SET token = encode(sha256(convert_to(token, 'UTF8')), 'hex') " +
+                        "WHERE length(token) = $PLAIN_REFRESH_TOKEN_LENGTH"
+            )
         }
 
         connectedUrl = url

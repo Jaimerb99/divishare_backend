@@ -214,23 +214,20 @@ class UserService {
     // 2. SESSION MANAGEMENT (Tokens)
     // ==========================================
 
+    // A failure is thrown (500): handing out a token that was not stored would close the session at the next renewal
     suspend fun saveRefreshToken(email: String, deviceId: String, token: String) {
-        try {
-            dbQuery {
-                RefreshTokensTable.deleteWhere {
-                    (RefreshTokensTable.email eq email) and (RefreshTokensTable.deviceId eq deviceId)
-                }
-                RefreshTokensTable.insert {
-                    it[this.email] = email
-                    it[this.deviceId] = deviceId
-                    it[this.token] = token
-                    it[RefreshTokensTable.expiresAt] = TokenManager.refreshTokenExpiresAt()
-                }
+        dbQuery {
+            RefreshTokensTable.deleteWhere {
+                (RefreshTokensTable.email eq email) and (RefreshTokensTable.deviceId eq deviceId)
             }
-            AppLogger.info(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_SAVED.format(email))
-        } catch (e: Exception) {
-            AppLogger.error(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_SAVE_ERROR.format(email), e)
+            RefreshTokensTable.insert {
+                it[this.email] = email
+                it[this.deviceId] = deviceId
+                it[this.token] = TokenManager.hashed(token)
+                it[RefreshTokensTable.expiresAt] = TokenManager.refreshTokenExpiresAt()
+            }
         }
+        AppLogger.info(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_SAVED.format(email))
     }
 
     suspend fun revokeRefreshToken(email: String, deviceId: String) {
@@ -246,27 +243,42 @@ class UserService {
         }
     }
 
-    suspend fun validateRefreshToken(email: String, deviceId: String, token: String): Boolean {
-        return try {
-            dbQuery {
-                val row = RefreshTokensTable.select {
-                    (RefreshTokensTable.email eq email) and (RefreshTokensTable.deviceId eq deviceId)
-                }.singleOrNull()
+    /**
+     * Replaces the refresh token of a device and returns the new one, or null when [token] is not valid.
+     *
+     * The answer can get lost on its way, and then the app only has the token it sent. That one keeps working until
+     * the app uses the new one, for at most [Constants.Security.PREVIOUS_REFRESH_TOKEN_TTL_MS].
+     * Null means 401 and closes the session, so a database failure is thrown (500) and the app tries again.
+     */
+    suspend fun renewRefreshToken(email: String, deviceId: String, token: String): String? = dbQuery {
+        val now = System.currentTimeMillis()
+        val row = RefreshTokensTable.select {
+            (RefreshTokensTable.email eq email) and (RefreshTokensTable.deviceId eq deviceId)
+        }.singleOrNull()?.takeIf { it[RefreshTokensTable.expiresAt] > now }
 
-                val storedToken = row?.get(RefreshTokensTable.token)
-                val expiresAt = row?.get(RefreshTokensTable.expiresAt)
-                val isValid = storedToken != null && storedToken == token &&
-                        expiresAt != null && expiresAt > System.currentTimeMillis()
+        val isCurrent = row != null && TokenManager.matches(token, row[RefreshTokensTable.token])
+        val isPrevious = row != null && !isCurrent &&
+                TokenManager.matches(token, row[RefreshTokensTable.previousToken]) &&
+                now - row[RefreshTokensTable.renewedAt] <= Constants.Security.PREVIOUS_REFRESH_TOKEN_TTL_MS
 
-                if (!isValid) {
-                    AppLogger.warn(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_VALIDATION_FAILED.format(email))
-                }
-                isValid
-            }
-        } catch (e: Exception) {
-            AppLogger.error(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_VALIDATION_ERROR.format(email), e)
-            false
+        if (!isCurrent && !isPrevious) {
+            AppLogger.warn(tag, Constants.Logging.LogMessages.REFRESH_TOKEN_VALIDATION_FAILED.format(email))
+            return@dbQuery null
         }
+
+        val newToken = TokenManager.generateRefreshToken()
+        RefreshTokensTable.update({
+            (RefreshTokensTable.email eq email) and (RefreshTokensTable.deviceId eq deviceId)
+        }) {
+            it[RefreshTokensTable.token] = TokenManager.hashed(newToken)
+            it[expiresAt] = TokenManager.refreshTokenExpiresAt(now)
+            // Repeating with the previous token does not extend its 72 hours
+            if (isCurrent) {
+                it[previousToken] = TokenManager.hashed(token)
+                it[renewedAt] = now
+            }
+        }
+        newToken
     }
 
     // ==========================================
@@ -584,16 +596,9 @@ class UserService {
         gender = this[UsersTable.gender]
     )
 
-    suspend fun getUserIdByEmail(email: String): String? {
-        return try {
-            dbQuery {
-                val userRow = UsersTable.select { UsersTable.email eq email }.singleOrNull()
-                userRow?.get(UsersTable.id)?.toString()
-            }
-        } catch (e: Exception) {
-            AppLogger.error(tag, Constants.Logging.LogMessages.LOGIN_USER_NOT_FOUND.format(email), e)
-            null
-        }
+    // Null only when the account does not exist; a database failure is thrown
+    suspend fun getUserIdByEmail(email: String): String? = dbQuery {
+        UsersTable.select { UsersTable.email eq email }.singleOrNull()?.get(UsersTable.id)?.toString()
     }
 
     private fun ResultRow.isPermanentlyDeleted(): Boolean =

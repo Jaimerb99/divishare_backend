@@ -102,6 +102,8 @@ object Constants {
     object Security {
         const val JWT_EXPIRATION_MS = 900_000L // 15 minutes
         const val REFRESH_TOKEN_EXPIRATION_DAYS = 90L
+        // How long the previous refresh token is still accepted when the app never used the new one
+        const val PREVIOUS_REFRESH_TOKEN_TTL_MS = 72 * 60 * 60 * 1000L
         const val AUTH_JWT_NAME = "auth-jwt"
         const val CLAIM_EMAIL = "email"
         const val PIN_MIN = 100000
@@ -174,10 +176,8 @@ object Constants {
             const val REFRESH_TOKEN_REVOKED = "Refresh token revoked for user -> %s"
             const val REFRESH_TOKEN_REVOKE_ERROR = "Failed to revoke refresh token for user: %s"
             const val REFRESH_TOKEN_SAVED = "Refresh token updated successfully for user -> %s"
-            const val REFRESH_TOKEN_SAVE_ERROR = "Failed to save refresh token for user: %s"
 
             const val REFRESH_TOKEN_VALIDATION_FAILED = "Refresh token validation failed for user -> %s"
-            const val REFRESH_TOKEN_VALIDATION_ERROR = "Critical error validating refresh token for user: %s"
             const val DELETE_USER_SUCCESS = "User deleted successfully -> %s"
             const val DELETE_USER_NOT_FOUND = "Delete failed: User not found -> %s"
             const val DELETE_USER_ERROR = "Critical error deleting user: %s"

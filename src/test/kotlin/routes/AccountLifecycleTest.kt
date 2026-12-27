@@ -85,7 +85,7 @@ class AccountLifecycleTest {
     @Test
     fun `an expired refresh token is rejected`() = runTestApp {
         newUser("expired")
-        val token = refreshRows("expired@test.com").single()[RefreshTokensTable.token]
+        val token = login("expired@test.com", "device-expired").bodyAsText().toJson().field("refreshToken")!!
         setRefreshExpiry("expired@test.com", "device-expired", System.currentTimeMillis() - 1)
 
         assertEquals(HttpStatusCode.Unauthorized, refresh("expired@test.com", "device-expired", token).status)
@@ -94,13 +94,36 @@ class AccountLifecycleTest {
     @Test
     fun `refreshing renews the expiry`() = runTestApp {
         newUser("renew")
-        val token = refreshRows("renew@test.com").single()[RefreshTokensTable.token]
+        val token = login("renew@test.com", "device-renew").bodyAsText().toJson().field("refreshToken")!!
         setRefreshExpiry("renew@test.com", "device-renew", System.currentTimeMillis() + Constants.Time.MILLIS_PER_DAY)
 
         assertEquals(HttpStatusCode.OK, refresh("renew@test.com", "device-renew", token).status)
 
         val renewed = refreshRows("renew@test.com").single()[RefreshTokensTable.expiresAt]
         assertTrue(renewed > System.currentTimeMillis() + 89 * Constants.Time.MILLIS_PER_DAY)
+    }
+
+    @Test
+    fun `the previous refresh token is rejected after 72 hours`() = runTestApp {
+        newUser("previous")
+        val token = login("previous@test.com", "device-previous").bodyAsText().toJson().field("refreshToken")!!
+        assertEquals(HttpStatusCode.OK, refresh("previous@test.com", "device-previous", token).status)
+
+        transaction {
+            RefreshTokensTable.update({ RefreshTokensTable.email eq "previous@test.com" }) {
+                it[renewedAt] = System.currentTimeMillis() - Constants.Security.PREVIOUS_REFRESH_TOKEN_TTL_MS - 1
+            }
+        }
+
+        assertEquals(HttpStatusCode.Unauthorized, refresh("previous@test.com", "device-previous", token).status)
+    }
+
+    @Test
+    fun `only the hash of a refresh token is stored`() = runTestApp {
+        newUser("hashed")
+        val token = login("hashed@test.com", "device-hashed").bodyAsText().toJson().field("refreshToken")!!
+
+        assertEquals(TokenManager.hashed(token), refreshRows("hashed@test.com").single()[RefreshTokensTable.token])
     }
 
     // ------------------------------------------------------------------- grace period

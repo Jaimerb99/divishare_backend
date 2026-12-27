@@ -148,35 +148,23 @@ import com.jrb.models.RegistrationResult
             post("/refresh") {
                 val request = call.receive<RefreshTokenRequest>().normalized()
                 val lang = call.getLanguage()
-                val isValid = userService.validateRefreshToken(request.email, request.deviceId, request.refreshToken)
 
-                if (isValid) {
-                    val userId = userService.getUserIdByEmail(request.email)
+                // The account is looked up first: renewing the token and failing afterwards would waste it
+                val userId = userService.getUserIdByEmail(request.email)
+                val newRefreshToken = userId?.let {
+                    userService.renewRefreshToken(request.email, request.deviceId, request.refreshToken)
+                }
 
-                    if (userId != null) {
-                        val newAccessToken = TokenManager.generateToken(request.email, userId)
-                        val newRefreshToken = TokenManager.generateRefreshToken()
-
-                        userService.saveRefreshToken(request.email, request.deviceId, newRefreshToken)
-
-                        call.respond(
-                            HttpStatusCode.OK,
-                            AuthResponse(
-                                success = true,
-                                message = Messages.get(Constants.Messages.REFRESH_SUCCESS, lang),
-                                token = newAccessToken,
-                                refreshToken = newRefreshToken
-                            )
+                if (userId != null && newRefreshToken != null) {
+                    call.respond(
+                        HttpStatusCode.OK,
+                        AuthResponse(
+                            success = true,
+                            message = Messages.get(Constants.Messages.REFRESH_SUCCESS, lang),
+                            token = TokenManager.generateToken(request.email, userId),
+                            refreshToken = newRefreshToken
                         )
-                    } else {
-                        call.respond(
-                            HttpStatusCode.Unauthorized,
-                            AuthResponse(
-                                success = false,
-                                message = Messages.get(Constants.Messages.UNAUTHORIZED_ACCESS, lang)
-                            )
-                        )
-                    }
+                    )
                 } else {
                     call.respond(
                         HttpStatusCode.Unauthorized,

@@ -27,8 +27,13 @@ object UsersTable : Table("users") {
 object RefreshTokensTable : Table("refresh_tokens") {
     val email = varchar("email", 128).references(UsersTable.email)
     val deviceId = varchar("device_id", 128)
+    // Only the hash of each token is stored (TokenManager.hashed)
     val token = varchar("token", 512)
     val expiresAt = long("expires_at")
+
+    // The token that was renewed last: still accepted for a while, because the app may never have received the new one
+    val previousToken = varchar("previous_token", 512).nullable()
+    val renewedAt = long("renewed_at").default(0)
 
     override val primaryKey = PrimaryKey(email, deviceId)
 }

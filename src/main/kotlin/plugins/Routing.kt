@@ -5,6 +5,7 @@ import com.jrb.routes.activityLogRoutes
 import com.jrb.routes.currencyRoutes
 import com.jrb.routes.expenseRoutes
 import com.jrb.routes.groupRoutes
+import com.jrb.routes.legalRoutes
 import com.jrb.routes.liveRoutes
 import com.jrb.routes.mediaRoutes
 import com.jrb.routes.settlementRoutes
@@ -110,6 +111,7 @@ fun Application.configureRouting() {
         activityLogRoutes(activityLogService)
         mediaRoutes(mediaService, userService, expenseService)
         liveRoutes()
+        legalRoutes()
         get("/health") { call.respond(HttpStatusCode.OK, "OK") }
     }
 }
