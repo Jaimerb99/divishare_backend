@@ -4,6 +4,10 @@ import com.jrb.support.Fixtures
 import com.jrb.support.Session
 import com.jrb.support.addMembers
 import com.jrb.support.api
+import com.jrb.support.createExpense
+import com.jrb.support.field
+import com.jrb.support.items
+import com.jrb.support.toJson
 import com.jrb.support.assertRejected
 import com.jrb.support.createGroup
 import com.jrb.support.itemCount
@@ -19,6 +23,7 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -295,5 +300,20 @@ class GroupRoutesTest {
         val w = newWorld()
         val res = api(HttpMethod.Delete, "/groups/${w.groupId}/members/${w.outsiderRef}", w.owner)
         assertEquals(HttpStatusCode.NotFound, res.status)
+    }
+
+    @Test
+    fun `the revision of a group changes with anything of it and only then`() = runTestApp {
+        val w = newWorld()
+        suspend fun revision() = api(HttpMethod.Get, "/groups", w.member).bodyAsText().toJson().items().first { it.field("id") == w.groupId }.field("revision")
+        val start = revision()
+        assertEquals(start, revision())
+        val expense = createExpense(w.owner, w.groupId, w.owner, listOf(w.member))
+        val added = revision()
+        assertNotEquals(start, added)
+        api(HttpMethod.Delete, "/expenses/$expense", w.owner)
+        val deleted = revision()
+        assertNotEquals(added, deleted)
+        assertEquals(deleted, revision())
     }
 }

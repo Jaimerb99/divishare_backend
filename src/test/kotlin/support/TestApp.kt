@@ -1,6 +1,7 @@
 package com.jrb.support
 
 import com.jrb.services.EmailService
+import com.jrb.utils.AccountLimits
 import com.jrb.utils.EmailDomainCheck
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -13,8 +14,10 @@ import io.ktor.server.testing.testApplication
 
 import org.jetbrains.exposed.sql.transactions.TransactionManager
 
-fun runTestApp(block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
+fun runTestApp(settings: Map<String, String> = emptyMap(), block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
     TestDb.clean()
+    // They all come from the same address
+    AccountLimits.clear()
     // No test depends on the DNS: every domain has a mail server unless a test says otherwise
     EmailDomainCheck.enabled = true
     // The codes are written straight into the database, so the tests never need a real email; sending is only
@@ -28,6 +31,7 @@ fun runTestApp(block: suspend ApplicationTestBuilder.() -> Unit) = testApplicati
                 "database.user" to TestDb.user,
                 "database.password" to TestDb.password,
                 "workers.enabled" to "false",
+                *settings.toList().toTypedArray(),
             )
         )
     }

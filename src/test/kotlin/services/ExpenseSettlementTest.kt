@@ -58,4 +58,22 @@ class ExpenseSettlementTest {
         val alone = expense(1, payer to 1000)
         assertEquals(Status.UNSETTLED, ExpenseSettlement.statusOf(alone.expenseId, listOf(alone), emptyList()))
     }
+
+    @Test
+    fun `a debt settled through somebody else is settled`() {
+        // Ana owes the payer and the payer owes Luis the same: the app suggests that Ana pays Luis
+        val dinner = expense(1, ana to 1000)
+        val taxi = Debt(UUID.randomUUID(), 2, luis, mapOf(payer to 1000L))
+        val payments = listOf(Payment(ana, luis, 1000, createdAt = 3))
+        val all = listOf(dinner, taxi)
+        assertEquals(Status.SETTLED, ExpenseSettlement.statusOf(dinner.expenseId, all, payments))
+        assertEquals(Status.SETTLED, ExpenseSettlement.statusOf(taxi.expenseId, all, payments))
+    }
+
+    @Test
+    fun `an expense that happens to leave everybody even without paying is not settled`() {
+        val dinner = expense(5, ana to 1000)
+        val back = Debt(UUID.randomUUID(), 6, ana, mapOf(payer to 1000L))
+        assertEquals(Status.UNSETTLED, ExpenseSettlement.statusOf(dinner.expenseId, listOf(dinner, back), listOf(Payment(luis, payer, 0, createdAt = 1))))
+    }
 }

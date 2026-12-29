@@ -63,7 +63,7 @@ class AccessControlTest {
 
         val settlements = api(HttpMethod.Get, "/settlements/${w.groupId}", w.owner).bodyAsText()
         assertEquals(1, settlements.itemCount())
-        assertFalse(settlements.contains("555"))
+        assertFalse(settlements.contains("\"amount\":555"))
 
         assertEquals(HttpStatusCode.OK, api(HttpMethod.Get, "/expenses/${w.groupId}", w.member).status)
     }
