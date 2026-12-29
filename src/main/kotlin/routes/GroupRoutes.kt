@@ -1,9 +1,11 @@
 package com.jrb.routes
 
+import com.jrb.models.ArchiveGroupRequest
 import com.jrb.models.AddGroupMembersRequest
 import com.jrb.models.CreateGroupRequest
 import com.jrb.models.CreateInvitationRequest
 import com.jrb.models.JoinGroupRequest
+import com.jrb.models.PaymentReviewRequest
 import com.jrb.models.UpdateGroupRequest
 import com.jrb.services.BalanceService
 import com.jrb.services.GroupService
@@ -84,6 +86,34 @@ fun Route.groupRoutes(groupService: GroupService, balanceService: BalanceService
                 } else {
                     call.respond(HttpStatusCode.InternalServerError, Messages.get(Constants.Messages.GROUP_UPDATE_FAILED, lang))
                 }
+            }
+
+            put("/{groupId}/archived") {
+                val lang = call.getLanguage()
+                val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@put
+                val targetGroupId = call.getUuidPathParameterOrRespond("groupId", Constants.Messages.INVALID_GROUP_ID, lang) ?: return@put
+                val request = try {
+                    call.receive<ArchiveGroupRequest>()
+                } catch (e: Exception) {
+                    call.respond(HttpStatusCode.BadRequest, Messages.get(Constants.Messages.INVALID_REQUEST_BODY, lang))
+                    return@put
+                }
+                groupService.setArchived(authenticatedUserId, targetGroupId, request.isArchived)
+                call.respond(HttpStatusCode.NoContent)
+            }
+
+            put("/{groupId}/payment-review") {
+                val lang = call.getLanguage()
+                val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@put
+                val targetGroupId = call.getUuidPathParameterOrRespond("groupId", Constants.Messages.INVALID_GROUP_ID, lang) ?: return@put
+                val request = try {
+                    call.receive<PaymentReviewRequest>()
+                } catch (e: Exception) {
+                    call.respond(HttpStatusCode.BadRequest, Messages.get(Constants.Messages.INVALID_REQUEST_BODY, lang))
+                    return@put
+                }
+                groupService.setPaymentReview(authenticatedUserId, targetGroupId, request.reviewsPayments)
+                call.respond(HttpStatusCode.NoContent)
             }
 
             post("/join") {

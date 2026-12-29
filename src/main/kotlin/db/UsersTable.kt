@@ -37,3 +37,15 @@ object RefreshTokensTable : Table("refresh_tokens") {
 
     override val primaryKey = PrimaryKey(email, deviceId)
 }
+
+/** Other ways into an account, besides its password. [subject] is who they are for the [provider], which never changes; the email there can. */
+object UserIdentitiesTable : Table("user_identities") {
+    val provider = varchar("provider", 20)
+    val subject = varchar("subject", 255)
+    val userId = reference("user_id", UsersTable.id)
+    val createdAt = long("created_at")
+
+    override val primaryKey = PrimaryKey(provider, subject)
+
+    init { uniqueIndex(userId, provider) }
+}

@@ -74,6 +74,22 @@ fun Route.expenseRoutes(expenseService: ExpenseService) {
                 }
             }
 
+            // What was deleted, to bring it back
+            get("/{groupId}/deleted") {
+                val lang = call.getLanguage()
+                val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@get
+                val targetGroupId = call.getUuidPathParameterOrRespond("groupId", Constants.Messages.INVALID_GROUP_ID, lang) ?: return@get
+                call.respond(HttpStatusCode.OK, expenseService.deletedOf(authenticatedUserId, targetGroupId))
+            }
+
+            post("/{expenseId}/restore") {
+                val lang = call.getLanguage()
+                val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@post
+                val expenseId = call.getUuidPathParameterOrRespond("expenseId", Constants.Messages.ERROR_BAD_REQUEST, lang) ?: return@post
+                expenseService.restore(authenticatedUserId, expenseId)
+                call.respond(HttpStatusCode.NoContent)
+            }
+
             // PUT: Updates an existing expense and completely replaces its splits
             put("/{expenseId}") {
                 val lang = call.getLanguage()

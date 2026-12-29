@@ -32,11 +32,14 @@ object LiveUpdates {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     fun register(userId: UUID, session: DefaultWebSocketSession) {
-        connections.computeIfAbsent(userId) { ConcurrentHashMap.newKeySet() }.add(session)
+        connections.compute(userId) { _, sessions ->
+            (sessions ?: ConcurrentHashMap.newKeySet<DefaultWebSocketSession>()).also { it.add(session) }
+        }
     }
 
     fun unregister(userId: UUID, session: DefaultWebSocketSession) {
-        connections[userId]?.remove(session)
+        // The entry goes with its last device, or the map would only grow
+        connections.computeIfPresent(userId) { _, sessions -> sessions.also { it.remove(session) }.takeIf { it.isNotEmpty() } }
     }
 
     /** Safe to call from inside a transaction: nothing is sent until it has had time to commit. */
@@ -47,6 +50,15 @@ object LiveUpdates {
             delay(COALESCE_MS)
             pendingGroups.remove(groupId)
             deliver(groupId)
+        }
+    }
+
+    /** Whoever is no longer in the group is not among its members, but their devices still have it on screen. */
+    fun leftGroup(groupId: UUID, userId: UUID) {
+        if (connections[userId].isNullOrEmpty()) return
+        scope.launch {
+            delay(COALESCE_MS)
+            send(listOf(userId), groupId)
         }
     }
 
@@ -74,16 +86,21 @@ object LiveUpdates {
                     .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
                     .mapNotNull { it[GroupMembersTable.userId] }
             }
-            val notice = noticeOf(groupId)
-            members.flatMap { connections[it].orEmpty() }.forEach { session ->
-                try {
-                    session.outgoing.send(Frame.Text(notice))
-                } catch (e: Exception) {
-                    AppLogger.warn(TAG, "A device could not be reached: ${e.message}")
-                }
-            }
+            send(members, groupId)
         } catch (e: Exception) {
             AppLogger.error(TAG, "The live notice for group $groupId failed", e)
+        }
+    }
+
+    private fun send(users: List<UUID>, groupId: UUID) {
+        val notice = noticeOf(groupId)
+        users.flatMap { connections[it].orEmpty() }.forEach { session ->
+            try {
+                // Without waiting: a device that does not read must not hold back the notices of the others
+                session.outgoing.trySend(Frame.Text(notice))
+            } catch (e: Exception) {
+                AppLogger.warn(TAG, "A device could not be reached: ${e.message}")
+            }
         }
     }
 

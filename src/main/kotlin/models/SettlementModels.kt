@@ -16,7 +16,11 @@ data class SettlementDto(
     val method: String, // "PAID" or "WAIVED" (the debt is forgiven)
     val createdAt: Long,
     val updatedAt: Long,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    // Whoever is paid has still to confirm it: until then it does not count
+    val isPending: Boolean = false,
+    // The day everything it went with was paid in full
+    val closedAt: Long? = null
 )
 
 // ==========================================

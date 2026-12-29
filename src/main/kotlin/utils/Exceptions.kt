@@ -28,6 +28,12 @@ fun rejectConflict(messageKey: String): Nothing =
 fun rejectTooManyRequests(messageKey: String): Nothing =
     throw RequestRejectedException(HttpStatusCode.TooManyRequests, messageKey)
 
+fun rejectUnavailable(messageKey: String): Nothing =
+    throw RequestRejectedException(HttpStatusCode.ServiceUnavailable, messageKey)
+
+fun rejectUnprocessable(messageKey: String): Nothing =
+    throw RequestRejectedException(HttpStatusCode.UnprocessableEntity, messageKey)
+
 // These exceptions are answers for the client, not server failures: services must let them through
 // instead of turning them into a generic error.
 fun Exception.rethrowIfExpected() {

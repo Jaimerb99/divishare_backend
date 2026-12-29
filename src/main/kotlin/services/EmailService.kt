@@ -24,8 +24,11 @@ class EmailService {
 
     private val tag = Constants.Logging.EMAIL_SERVICE_TAG
 
+    /** False while developing without a mail account (the message goes to the log) and in the tests. */
+    val isConfigured: Boolean get() = deliveryEnabled && AppConfig.mailSender.isNotBlank()
+
     suspend fun sendEmail(toEmail: String, subject: String, body: String): Boolean {
-        if (!deliveryEnabled || AppConfig.mailSender.isBlank()) {
+        if (!isConfigured) {
             // Only outside production the body (it carries the code) goes to the log so development works without a mail account
             val message = if (AppConfig.isProduction) {
                 Constants.Logging.LogMessages.EMAIL_NOT_CONFIGURED_HIDDEN.format(toEmail, subject)

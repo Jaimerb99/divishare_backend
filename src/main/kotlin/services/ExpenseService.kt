@@ -1,5 +1,12 @@
 package com.jrb.services
 
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.isNotNull
+import org.jetbrains.exposed.sql.or
+import org.jetbrains.exposed.sql.ResultRow
+import com.jrb.models.PayerShare
+import com.jrb.models.ChangeDto
+import com.jrb.db.GroupMembersTable
 import com.jrb.utils.rethrowIfExpected
 import com.jrb.utils.rejectNotFound
 import com.jrb.utils.RequestValidation.toUuidOrReject
@@ -13,9 +20,9 @@ import com.jrb.models.ExpenseDto
 import com.jrb.models.ExpenseSplitDto
 import com.jrb.models.PaginatedResponse
 import com.jrb.models.UpdateExpenseRequest
+import com.jrb.notifications.Notices
 import com.jrb.utils.AppLogger
 import com.jrb.utils.AuditUtils
-import com.jrb.db.SettlementsTable
 import com.jrb.utils.Constants
 import com.jrb.utils.rejectConflict
 import com.jrb.utils.DuplicateErrorCode
@@ -26,20 +33,24 @@ import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.greaterEq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.isNull
 import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.batchInsert
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.select
 import org.jetbrains.exposed.sql.update
 import java.util.UUID
-import kotlin.math.ceil
+
+// Enough to bring back what was deleted by mistake
+private const val DELETED_SHOWN = 50
 
 class ExpenseService {
 
     private val tag = Constants.Logging.EXPENSE_SERVICE_TAG
 
-    suspend fun createExpense(authenticatedUserId: UUID, request: CreateExpenseRequest): ExpenseDto? {
+    suspend fun createExpense(authenticatedUserId: UUID, sent: CreateExpenseRequest): ExpenseDto? {
+        val now = System.currentTimeMillis()
+        val request = sent.copy(createdAt = RequestValidation.sensibleDate(sent.createdAt, now))
         return try {
             dbQuery {
-                val now = System.currentTimeMillis()
                 val newExpenseId = request.id.toUuidOrReject()
                 val targetGroupId = request.groupId.toUuidOrReject()
                 val payerId = request.paidById.toUuidOrReject()
@@ -49,8 +60,11 @@ class ExpenseService {
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
 
                 RequestValidation.requireValidAmount(request.amount)
+                RequestValidation.requireValidExpense(request.description, request.category, request.receiptUrl)
                 RequestValidation.requireValidSplits(request.amount, request.splits)
-                RequestValidation.ensureActiveMembers(targetGroupId, owedByIds + payerId)
+                RequestValidation.requireValidPayers(request.amount, payerId, request.payers)
+                RequestValidation.requireValidItems(request.items, owedByIds)
+                RequestValidation.ensureActiveMembers(targetGroupId, owedByIds + payerId + request.payers.map { it.memberId.toUuidOrReject() })
 
                 // Verify if the expense ID already exists
                 val exists = ExpensesTable.select { ExpensesTable.id eq newExpenseId }.count() > 0
@@ -58,16 +72,7 @@ class ExpenseService {
                     throw DuplicateEntityException(DuplicateErrorCode.EXPENSE_ID_ALREADY_EXISTS)
                 }
 
-                // Extract all split IDs and verify if any of them already exists
-                val splitIds = request.splits.map { it.id.toUuidOrReject() }
-                val existingSplitsCount = ExpenseSplitsTable.select {
-                    ExpenseSplitsTable.id inList splitIds
-                }.count()
-
-                if (existingSplitsCount > 0) {
-                    throw DuplicateEntityException(DuplicateErrorCode.SPLIT_ID_ALREADY_EXISTS)
-                }
-
+                SettledAccounts.lock(targetGroupId)
                 ExpensesTable.insert {
                     it[id] = newExpenseId
                     it[groupId] = targetGroupId
@@ -76,6 +81,8 @@ class ExpenseService {
                     it[amount] = request.amount
                     it[category] = request.category
                     it[receiptUrl] = request.receiptUrl
+                    it[payers] = ExpenseDetails.writePayers(request.payers)
+                    it[items] = ExpenseDetails.writeItems(request.items)
                     it[createdAt] = request.createdAt
                     it[updatedAt] = now
                 }
@@ -91,6 +98,13 @@ class ExpenseService {
                     timestamp = now,
                     changesSummary = request.description
                 )
+                // Somebody may have paid in advance
+                SettledAccounts.close(targetGroupId, now)
+                request.repeat?.let { RecurringExpenseService.repeat(authenticatedUserId, request, it) }
+                Notices.expense(
+                    targetGroupId, authenticatedUserId, payerId.takeIf { request.payers.isEmpty() }, request.description, request.amount,
+                    request.splits.associate { UUID.fromString(it.owedById) to it.amount }
+                )
 
                 AppLogger.info(tag, Constants.Logging.LogMessages.EXPENSE_CREATE_SUCCESS.format(request.id))
 
@@ -104,6 +118,8 @@ class ExpenseService {
                     receiptUrl = request.receiptUrl,
                     createdAt = request.createdAt,
                     updatedAt = now,
+                    payers = request.payers,
+                    items = request.items,
                     splits = splitDtos
                 )
             }
@@ -136,17 +152,13 @@ class ExpenseService {
                     condition
                 }
 
-                val totalItems = ExpensesTable.select { buildCondition() }.count()
-
-                val totalPages = ceil(totalItems.toDouble() / limit).toInt()
-
-                if (totalItems == 0L) {
-                    return@dbQuery PaginatedResponse(emptyList(), page, limit, 0, 0, false)
-                }
-
                 val expensesRows = ExpensesTable.select { buildCondition() }
-                    .orderBy(ExpensesTable.createdAt to SortOrder.DESC)
+                    .orderBy(ExpensesTable.createdAt to SortOrder.DESC, ExpensesTable.id to SortOrder.ASC)
                     .limit(n = limit, offset = offset)
+                    // Read once: a query is asked again every time it is gone through
+                    .toList()
+
+                val (totalItems, totalPages) = pagesOf(page, limit, expensesRows.size) { ExpensesTable.select { buildCondition() }.count() }
 
                 val expenseIds = expensesRows.map { it[ExpensesTable.id] }
 
@@ -174,20 +186,7 @@ class ExpenseService {
                         )
                     } ?: emptyList()
 
-                    ExpenseDto(
-                        id = expenseId.toString(),
-                        groupId = targetGroupId.toString(),
-                        paidById = expenseRow[ExpensesTable.paidById].toString(),
-                        description = expenseRow[ExpensesTable.description],
-                        amount = expenseRow[ExpensesTable.amount],
-                        category = expenseRow[ExpensesTable.category],
-                        receiptUrl = expenseRow[ExpensesTable.receiptUrl],
-                        createdAt = expenseRow[ExpensesTable.createdAt],
-                        updatedAt = expenseRow[ExpensesTable.updatedAt],
-                        deletedAt = expenseRow[ExpensesTable.deletedAt],
-                        archivedAt = expenseRow[ExpensesTable.archivedAt],
-                        splits = splits
-                    )
+                    expenseRow.toDto(splits)
                 }
 
                 PaginatedResponse(
@@ -213,38 +212,60 @@ class ExpenseService {
     ): ExpenseDto? {
         return try {
             dbQuery {
-                val now = System.currentTimeMillis()
-
+                // Locked: two people changing or deleting it at once would each work on what it was before the other
+                lockGroupOf(targetExpenseId)
                 val expenseRow = ExpensesTable.select {
                     (ExpensesTable.id eq targetExpenseId) and ExpensesTable.deletedAt.isNull()
-                }.singleOrNull()
+                }.forUpdate().singleOrNull()
 
                 if (expenseRow == null) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.EXPENSE_NOT_FOUND_LOG.format(targetExpenseId))
                     rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
                 }
 
+                val now = nextMoment(expenseRow)
+
                 // A paid-off expense is closed: it is only kept for the balances
                 if (expenseRow[ExpensesTable.archivedAt] != null) rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
 
                 val targetGroupId = expenseRow[ExpensesTable.groupId]
-                val paidById = expenseRow[ExpensesTable.paidById]
+                val payerId = request.paidById?.toUuidOrReject() ?: expenseRow[ExpensesTable.paidById]
 
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
 
+                // Everybody has paid it already: changing it would bring back a debt that is finished
+                if (expenseRow[ExpensesTable.closedAt] != null) rejectConflict(Constants.Messages.EXPENSE_CLOSED)
+
                 RequestValidation.requireValidAmount(request.amount)
+                RequestValidation.requireValidExpense(request.description, request.category, request.receiptUrl)
                 RequestValidation.requireValidSplits(request.amount, request.splits)
-                RequestValidation.ensureActiveMembers(targetGroupId, request.splits.map { it.owedById.toUuidOrReject() })
+                val oldPayers = ExpenseDetails.readPayers(expenseRow[ExpensesTable.payers])
+                // An app that does not know about several payers cannot take them away: they go on paying in the same proportion
+                val newPayers = request.payers ?: if (request.paidById == null) ExpenseDetails.rescaled(oldPayers, request.amount) else emptyList()
+                val newItems = request.items.orEmpty()
+                val owedByIds = request.splits.map { it.owedById.toUuidOrReject() }
+                RequestValidation.requireValidPayers(request.amount, payerId, newPayers)
+                RequestValidation.requireValidItems(newItems, owedByIds)
+                // Whoever already paid may have left since then
+                val knownPayers = oldPayers.map { UUID.fromString(it.memberId) } + expenseRow[ExpensesTable.paidById]
+                RequestValidation.ensureActiveMembers(targetGroupId, owedByIds + (newPayers.map { it.memberId.toUuidOrReject() } + payerId - knownPayers.toSet()))
+                val date = request.createdAt?.let { RequestValidation.sensibleDate(it, now) } ?: expenseRow[ExpensesTable.createdAt]
+
+                val changes = changesOf(expenseRow, request, payerId, oldPayers, newPayers, date)
 
                 ExpensesTable.update({ ExpensesTable.id eq targetExpenseId }) {
+                    it[paidById] = payerId
                     it[description] = request.description
                     it[amount] = request.amount
                     it[category] = request.category
                     it[receiptUrl] = request.receiptUrl
+                    it[payers] = ExpenseDetails.writePayers(newPayers)
+                    it[items] = ExpenseDetails.writeItems(newItems)
+                    it[createdAt] = date
                     it[updatedAt] = now
                 }
 
-                ExpenseSplitsTable.update({ ExpenseSplitsTable.expenseId eq targetExpenseId }) {
+                ExpenseSplitsTable.update({ (ExpenseSplitsTable.expenseId eq targetExpenseId) and ExpenseSplitsTable.deletedAt.isNull() }) {
                     it[deletedAt] = now
                     it[updatedAt] = now
                 }
@@ -258,8 +279,10 @@ class ExpenseService {
                     entityId = targetExpenseId,
                     action = Constants.Audit.ACTION_UPDATE,
                     timestamp = now,
-                    changesSummary = request.description
+                    changesSummary = request.description,
+                    changes = changes
                 )
+                SettledAccounts.close(targetGroupId, now)
                 // Taking the picture off an expense is worth a line of its own
                 if (expenseRow[ExpensesTable.receiptUrl] != null && request.receiptUrl == null) {
                     AuditUtils.logAction(
@@ -278,13 +301,15 @@ class ExpenseService {
                 ExpenseDto(
                     id = targetExpenseId.toString(),
                     groupId = targetGroupId.toString(),
-                    paidById = paidById.toString(),
+                    paidById = payerId.toString(),
                     description = request.description,
                     amount = request.amount,
                     category = request.category,
                     receiptUrl = request.receiptUrl,
-                    createdAt = expenseRow[ExpensesTable.createdAt],
+                    createdAt = date,
                     updatedAt = now,
+                    payers = newPayers,
+                    items = newItems,
                     splits = splitDtos
                 )
             }
@@ -320,20 +345,25 @@ class ExpenseService {
     suspend fun deleteExpense(authenticatedUserId: UUID, targetExpenseId: UUID): Boolean {
         return try {
             dbQuery {
-                val now = System.currentTimeMillis()
-
+                // Locked: two people changing or deleting it at once would each work on what it was before the other
+                lockGroupOf(targetExpenseId)
                 val expenseRow = ExpensesTable.select {
                     (ExpensesTable.id eq targetExpenseId) and ExpensesTable.deletedAt.isNull()
-                }.singleOrNull()
+                }.forUpdate().singleOrNull()
 
                 if (expenseRow == null) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.EXPENSE_NOT_FOUND_LOG.format(targetExpenseId))
                     return@dbQuery false
                 }
 
+                val now = nextMoment(expenseRow)
+
                 val targetGroupId = expenseRow[ExpensesTable.groupId]
 
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+
+                // Already off the list: the same request again
+                if (expenseRow[ExpensesTable.archivedAt] != null) return@dbQuery true
 
                 val status = settlementStatusOf(targetGroupId, targetExpenseId)
                 if (status == ExpenseSettlement.Status.PARTIAL) rejectConflict(Constants.Messages.EXPENSE_PARTLY_SETTLED)
@@ -353,7 +383,7 @@ class ExpenseService {
 
                 if (updatedRows > 0) {
                     if (status != ExpenseSettlement.Status.SETTLED) {
-                        ExpenseSplitsTable.update({ ExpenseSplitsTable.expenseId eq targetExpenseId }) {
+                        ExpenseSplitsTable.update({ (ExpenseSplitsTable.expenseId eq targetExpenseId) and ExpenseSplitsTable.deletedAt.isNull() }) {
                             it[deletedAt] = now
                             it[updatedAt] = now
                         }
@@ -369,6 +399,8 @@ class ExpenseService {
                         changesSummary = expenseRow[ExpensesTable.description]
                     )
 
+                    SettledAccounts.close(targetGroupId, now)
+
                     AppLogger.info(tag, Constants.Logging.LogMessages.EXPENSE_DELETE_SUCCESS.format(targetExpenseId))
                     true
                 } else {
@@ -382,32 +414,140 @@ class ExpenseService {
         }
     }
 
-    // MUST be called inside a dbQuery block
-    private fun settlementStatusOf(groupId: UUID, expenseId: UUID): ExpenseSettlement.Status {
-        val expenses = ExpensesTable
-            .select { (ExpensesTable.groupId eq groupId) and ExpensesTable.deletedAt.isNull() }
+    private fun ResultRow.toDto(splits: List<ExpenseSplitDto>) = ExpenseDto(
+        id = this[ExpensesTable.id].toString(),
+        groupId = this[ExpensesTable.groupId].toString(),
+        paidById = this[ExpensesTable.paidById].toString(),
+        description = this[ExpensesTable.description],
+        amount = this[ExpensesTable.amount],
+        category = this[ExpensesTable.category],
+        receiptUrl = this[ExpensesTable.receiptUrl],
+        createdAt = this[ExpensesTable.createdAt],
+        updatedAt = this[ExpensesTable.updatedAt],
+        deletedAt = this[ExpensesTable.deletedAt],
+        archivedAt = this[ExpensesTable.archivedAt],
+        closedAt = this[ExpensesTable.closedAt],
+        payers = ExpenseDetails.readPayers(this[ExpensesTable.payers]),
+        items = ExpenseDetails.readItems(this[ExpensesTable.items]),
+        splits = splits
+    )
+
+    /** The last ones deleted or taken off the list for being paid, so they can be brought back. */
+    suspend fun deletedOf(userId: UUID, groupId: UUID): List<ExpenseDto> = dbQuery {
+        SecurityUtils.ensureUserIsGroupMember(userId, groupId, tag)
+        ExpensesTable.select { (ExpensesTable.groupId eq groupId) and (ExpensesTable.deletedAt.isNotNull() or ExpensesTable.archivedAt.isNotNull()) }
+            .orderBy(ExpensesTable.updatedAt to SortOrder.DESC, ExpensesTable.id to SortOrder.ASC)
+            .limit(DELETED_SHOWN)
             .toList()
-        val sharesByExpense = ExpenseSplitsTable
-            .select { (ExpenseSplitsTable.expenseId inList expenses.map { it[ExpensesTable.id] }) and ExpenseSplitsTable.deletedAt.isNull() }
-            .groupBy { it[ExpenseSplitsTable.expenseId] }
-        val debts = expenses.map { row ->
-            ExpenseSettlement.Debt(
-                expenseId = row[ExpensesTable.id],
-                createdAt = row[ExpensesTable.createdAt],
-                creditorId = row[ExpensesTable.paidById],
-                owedCents = sharesByExpense[row[ExpensesTable.id]].orEmpty()
-                    .associate { it[ExpenseSplitsTable.owedById] to BalanceCalculator.toCents(it[ExpenseSplitsTable.amount]) }
-            )
-        }
-        val payments = SettlementsTable
-            .select { (SettlementsTable.groupId eq groupId) and SettlementsTable.deletedAt.isNull() }
-            .map {
-                ExpenseSettlement.Payment(
-                    it[SettlementsTable.payerId], it[SettlementsTable.receiverId],
-                    BalanceCalculator.toCents(it[SettlementsTable.amount])
-                )
+            .let { rows ->
+                val shares = lastSharesOf(rows)
+                rows.filter { hasItsShares(it, shares[it[ExpensesTable.id]].orEmpty()) }.map { row ->
+                    row.toDto(shares[row[ExpensesTable.id]].orEmpty().map { it.toSplitDto() })
+                }
             }
-        return ExpenseSettlement.statusOf(expenseId, debts, payments)
+    }
+
+    // Those it had when it was deleted: the ones of before each edit are deleted too, earlier. MUST be called inside a dbQuery block
+    private fun lastSharesOf(rows: List<ResultRow>): Map<UUID, List<ResultRow>> {
+        val deletedAt = rows.associate { it[ExpensesTable.id] to it[ExpensesTable.deletedAt] }
+        return ExpenseSplitsTable.select { ExpenseSplitsTable.expenseId inList deletedAt.keys }
+            .filter { it[ExpenseSplitsTable.deletedAt] == deletedAt[it[ExpenseSplitsTable.expenseId]] }
+            .groupBy { it[ExpenseSplitsTable.expenseId] }
+    }
+
+    // Before this version deleting put the same date on the shares of every edit: which were the last ones is not known any more
+    private fun hasItsShares(row: ResultRow, shares: List<ResultRow>): Boolean =
+        shares.sumOf { BalanceCalculator.toCents(it[ExpenseSplitsTable.amount]) } == BalanceCalculator.toCents(row[ExpensesTable.amount])
+
+    private fun ResultRow.toSplitDto() = ExpenseSplitDto(
+        id = this[ExpenseSplitsTable.id].toString(),
+        expenseId = this[ExpenseSplitsTable.expenseId].toString(),
+        owedById = this[ExpenseSplitsTable.owedById].toString(),
+        amount = this[ExpenseSplitsTable.amount],
+        percentage = this[ExpenseSplitsTable.percentage],
+        updatedAt = this[ExpenseSplitsTable.updatedAt],
+        deletedAt = this[ExpenseSplitsTable.deletedAt]
+    )
+
+    // Always after the last change, even in the same millisecond: the shares of each version are told apart by when they were deleted
+    private fun nextMoment(expense: ResultRow): Long = maxOf(System.currentTimeMillis(), expense[ExpensesTable.updatedAt] + 1)
+
+    /** Back in the list and in the balances, as it was. Asking for one that is already there does nothing. */
+    suspend fun restore(userId: UUID, expenseId: UUID) = dbQuery {
+        lockGroupOf(expenseId)
+        val row = ExpensesTable.select { ExpensesTable.id eq expenseId }.forUpdate().singleOrNull() ?: rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
+        val groupId = row[ExpensesTable.groupId]
+        SecurityUtils.ensureUserIsGroupMember(userId, groupId, tag)
+        val deletedAt = row[ExpensesTable.deletedAt]
+        if (deletedAt == null && row[ExpensesTable.archivedAt] == null) return@dbQuery
+        val now = nextMoment(row)
+        if (deletedAt != null) {
+            val shares = lastSharesOf(listOf(row))[expenseId].orEmpty()
+            if (!hasItsShares(row, shares)) rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
+            // It would leave a debt with somebody who is not in the group any more
+            val payers = ExpenseDetails.readPayers(row[ExpensesTable.payers]).map { UUID.fromString(it.memberId) } + row[ExpensesTable.paidById]
+            RequestValidation.ensureActiveMembers(groupId, payers + shares.map { it[ExpenseSplitsTable.owedById] })
+            ExpenseSplitsTable.update({ ExpenseSplitsTable.id inList shares.map { it[ExpenseSplitsTable.id] } }) {
+                it[ExpenseSplitsTable.deletedAt] = null
+                it[updatedAt] = now
+            }
+        }
+        ExpensesTable.update({ ExpensesTable.id eq expenseId }) {
+            it[ExpensesTable.deletedAt] = null
+            it[archivedAt] = null
+            it[updatedAt] = now
+        }
+        AuditUtils.logAction(
+            groupId = groupId, userId = userId, entityType = Constants.Audit.ENTITY_EXPENSE, entityId = expenseId,
+            action = Constants.Audit.ACTION_RESTORE, timestamp = now, changesSummary = row[ExpensesTable.description]
+        )
+        SettledAccounts.close(groupId, now)
+    }
+
+    // What an edit does, to be told in the activity. MUST be called inside a dbQuery block, before the edit
+    private fun changesOf(
+        before: ResultRow, request: UpdateExpenseRequest, payerId: UUID, oldPayers: List<PayerShare>, newPayers: List<PayerShare>, date: Long
+    ): List<ChangeDto> {
+        val id = before[ExpensesTable.id]
+        fun paid(mainPayer: UUID, amount: Double, payers: List<PayerShare>): Map<UUID, Long> =
+            if (payers.isEmpty()) mapOf(mainPayer to BalanceCalculator.toCents(amount))
+            else payers.associate { UUID.fromString(it.memberId) to BalanceCalculator.toCents(it.amount) }
+        val oldPaid = paid(before[ExpensesTable.paidById], before[ExpensesTable.amount], oldPayers)
+        val newPaid = paid(payerId, request.amount, newPayers)
+        val isAmountSame = BalanceCalculator.toCents(before[ExpensesTable.amount]) == BalanceCalculator.toCents(request.amount)
+        val hasOtherPayers = oldPaid.keys != newPaid.keys || (isAmountSame && oldPaid != newPaid)
+        val names = if (!hasOtherPayers) emptyMap() else GroupMembersTable.slice(GroupMembersTable.id, GroupMembersTable.name)
+            .select { GroupMembersTable.id inList (oldPaid.keys + newPaid.keys) }.associate { it[GroupMembersTable.id] to it[GroupMembersTable.name] }
+        fun namesOf(paid: Map<UUID, Long>) = paid.keys.joinToString(", ") { names[it].orEmpty() }
+        val oldShares = ExpenseSplitsTable.select { (ExpenseSplitsTable.expenseId eq id) and ExpenseSplitsTable.deletedAt.isNull() }
+            .associate { it[ExpenseSplitsTable.owedById] to BalanceCalculator.toCents(it[ExpenseSplitsTable.amount]) }
+        val newShares = request.splits.associate { UUID.fromString(it.owedById) to BalanceCalculator.toCents(it.amount) }
+        // With another amount the shares always change: it is only worth saying when it is among other people
+        val hasOtherShares = oldShares.keys != newShares.keys || (isAmountSame && oldShares != newShares)
+        return listOfNotNull(
+            ChangeDto("description", before[ExpensesTable.description], request.description).takeIf { it.before != it.after },
+            ChangeDto("amount", before[ExpensesTable.amount].toString(), request.amount.toString()).takeIf { !isAmountSame },
+            ChangeDto("payer", namesOf(oldPaid), namesOf(newPaid)).takeIf { hasOtherPayers },
+            ChangeDto("date", before[ExpensesTable.createdAt].toString(), date.toString()).takeIf { it.before != it.after },
+            ChangeDto("category", before[ExpensesTable.category], request.category).takeIf { it.before != it.after },
+            ChangeDto("shares").takeIf { hasOtherShares }
+        )
+    }
+
+    // MUST be called inside a dbQuery block
+    private fun lockGroupOf(expenseId: UUID) {
+        ExpensesTable.slice(ExpensesTable.groupId).select { ExpensesTable.id eq expenseId }.singleOrNull()?.let { SettledAccounts.lock(it[ExpensesTable.groupId]) }
+    }
+
+    // What was closed is paid, and its payments say nothing about the rest. MUST be called inside a dbQuery block
+    private fun settlementStatusOf(groupId: UUID, expenseId: UUID): ExpenseSettlement.Status {
+        val expenses = GroupLedger.expensesOf(groupId)
+        if (expenses.any { it.id == expenseId && it.closedAt != null }) return ExpenseSettlement.Status.SETTLED
+        return ExpenseSettlement.statusOf(
+            expenseId,
+            expenses.filter { it.closedAt == null }.map { ExpenseSettlement.Debt(it.id, it.createdAt, it.entry) },
+            GroupLedger.paymentsOf(groupId).filter { it.closedAt == null }.map { ExpenseSettlement.Payment(it.fromId, it.toId, it.cents, it.createdAt) }
+        )
     }
 
     private fun insertSplitsAndGetDtos(
@@ -415,26 +555,34 @@ class ExpenseService {
         splitRequests: List<CreateExpenseSplitRequest>,
         now: Long
     ): List<ExpenseSplitDto> {
-        return splitRequests.map { splitReq ->
-            val newSplitId = splitReq.id.toUuidOrReject()
-            val owedById = splitReq.owedById.toUuidOrReject()
+        // An edit whose answer was lost arrives again with the same shares: they are brought back instead of repeated,
+        // or it would fail for ever and hold up everything the device has to send
+        val existing = ExpenseSplitsTable.slice(ExpenseSplitsTable.id, ExpenseSplitsTable.expenseId)
+            .select { ExpenseSplitsTable.id inList splitRequests.map { it.id.toUuidOrReject() } }
+            .associate { it[ExpenseSplitsTable.id] to it[ExpenseSplitsTable.expenseId] }
+        if (existing.values.any { it != expenseId }) throw DuplicateEntityException(DuplicateErrorCode.SPLIT_ID_ALREADY_EXISTS)
 
-            ExpenseSplitsTable.insert {
-                it[id] = newSplitId
-                it[this.expenseId] = expenseId
-                it[this.owedById] = owedById
-                it[amount] = splitReq.amount
-                it[percentage] = splitReq.percentage
+        val (known, new) = splitRequests.partition { UUID.fromString(it.id) in existing }
+        known.forEach { share ->
+            ExpenseSplitsTable.update({ ExpenseSplitsTable.id eq UUID.fromString(share.id) }) {
+                it[owedById] = share.owedById.toUuidOrReject()
+                it[amount] = share.amount
+                it[percentage] = share.percentage
                 it[updatedAt] = now
+                it[deletedAt] = null
             }
-
+        }
+        ExpenseSplitsTable.batchInsert(new, shouldReturnGeneratedValues = false) { share ->
+            this[ExpenseSplitsTable.id] = UUID.fromString(share.id)
+            this[ExpenseSplitsTable.expenseId] = expenseId
+            this[ExpenseSplitsTable.owedById] = share.owedById.toUuidOrReject()
+            this[ExpenseSplitsTable.amount] = share.amount
+            this[ExpenseSplitsTable.percentage] = share.percentage
+            this[ExpenseSplitsTable.updatedAt] = now
+        }
+        return splitRequests.map {
             ExpenseSplitDto(
-                id = splitReq.id,
-                expenseId = expenseId.toString(),
-                owedById = splitReq.owedById,
-                amount = splitReq.amount,
-                percentage = splitReq.percentage,
-                updatedAt = now
+                id = it.id, expenseId = expenseId.toString(), owedById = it.owedById, amount = it.amount, percentage = it.percentage, updatedAt = now
             )
         }
     }

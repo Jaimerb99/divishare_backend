@@ -20,9 +20,22 @@ data class ExpenseDto(
     val deletedAt: Long? = null,
     // Set when a paid-off expense was taken off the list; it still counts in the balances
     val archivedAt: Long? = null,
+    // The day everything it went with was paid in full: then it is not changed any more
+    val closedAt: Long? = null,
+    // Who put the money in and how much, when they were several: then [paidById] is the one who put the most. Empty when it was one
+    val payers: List<PayerShare> = emptyList(),
+    // The products of the ticket, when it was shared out by them. Only to look at: what counts are the splits
+    val items: List<ExpenseItem> = emptyList(),
     // We send the splits nested inside the expense so the app doesn't have to fetch them separately
     val splits: List<ExpenseSplitDto> = emptyList()
 )
+
+@Serializable
+data class PayerShare(val memberId: String, val amount: Double)
+
+/** A product of the ticket and who it was for: its price is shared equally among them. */
+@Serializable
+data class ExpenseItem(val name: String, val amount: Double, val memberIds: List<String>)
 
 @Serializable
 data class ExpenseSplitDto(
@@ -49,6 +62,12 @@ data class CreateExpenseRequest(
     val category: String,
     val receiptUrl: String? = null,
     val createdAt: Long,
+    // Set when it has to be added again by itself every so often
+    val repeat: RepeatPeriod? = null,
+    // The days of the repetition are those of this place. Without it, or with one that does not exist, UTC
+    val timeZone: String? = null,
+    val payers: List<PayerShare> = emptyList(),
+    val items: List<ExpenseItem> = emptyList(),
     // A single expense MUST come with how it's divided
     val splits: List<CreateExpenseSplitRequest>
 )
@@ -63,9 +82,16 @@ data class CreateExpenseSplitRequest(
 
 @Serializable
 data class UpdateExpenseRequest(
+    // Null leaves the payer as they were (versions of the app before 1.1.0 do not send it)
+    val paidById: String? = null,
     val description: String,
     val amount: Double,
     val category: String,
     val receiptUrl: String? = null,
+    // The day of the expense. Null leaves it as it was
+    val createdAt: Long? = null,
+    // Null when the app does not know about them (before 1.1.0)
+    val payers: List<PayerShare>? = null,
+    val items: List<ExpenseItem>? = null,
     val splits: List<CreateExpenseSplitRequest>
 )

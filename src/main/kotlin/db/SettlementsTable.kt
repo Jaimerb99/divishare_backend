@@ -15,6 +15,12 @@ object SettlementsTable : Table("settlements") {
     // "PAID" or "WAIVED" (the receiver forgives the debt, as when covering a guest)
     val method = varchar("method", 50)
 
+    // Whoever is paid wants to check it first: until they confirm it, it does not count
+    val isPending = bool("is_pending").default(false)
+
+    // The day everything it went with was paid in full
+    val closedAt = long("closed_at").nullable()
+
     // Sync metadata
     val createdAt = long("created_at")
     val updatedAt = long("updated_at")

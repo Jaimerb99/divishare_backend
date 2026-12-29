@@ -1,14 +1,10 @@
 package com.jrb.services
 
-import com.jrb.db.ExpenseSplitsTable
-import com.jrb.db.ExpensesTable
 import com.jrb.db.GroupsTable
-import com.jrb.db.SettlementsTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
 import com.jrb.models.BalanceDto
 import com.jrb.models.MemberBalanceDto
 import com.jrb.models.TransferDto
-import com.jrb.services.BalanceCalculator.toCents
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import com.jrb.utils.SecurityUtils
@@ -31,38 +27,8 @@ class BalanceService {
                     .select { (GroupsTable.id eq targetGroupId) and GroupsTable.deletedAt.isNull() }
                     .singleOrNull() ?: rejectNotFound(Constants.Messages.GROUP_NOT_FOUND)
 
-                val payerByExpense = ExpensesTable
-                    .select { (ExpensesTable.groupId eq targetGroupId) and ExpensesTable.deletedAt.isNull() }
-                    .associate { it[ExpensesTable.id] to it[ExpensesTable.paidById] }
-
-                val sharesByExpense = if (payerByExpense.isEmpty()) {
-                    emptyMap()
-                } else {
-                    ExpenseSplitsTable
-                        .select {
-                            (ExpenseSplitsTable.expenseId inList payerByExpense.keys.toList()) and
-                                    ExpenseSplitsTable.deletedAt.isNull()
-                        }
-                        .groupBy(
-                            { it[ExpenseSplitsTable.expenseId] },
-                            { it[ExpenseSplitsTable.owedById] to toCents(it[ExpenseSplitsTable.amount]) }
-                        )
-                }
-
-                val expenses = payerByExpense.map { (expenseId, payerId) ->
-                    BalanceCalculator.ExpenseEntry(payerId, sharesByExpense[expenseId].orEmpty().toMap())
-                }
-
-                val settlements = SettlementsTable
-                    .select { (SettlementsTable.groupId eq targetGroupId) and SettlementsTable.deletedAt.isNull() }
-                    .map {
-                        BalanceCalculator.SettlementEntry(
-                            payerId = it[SettlementsTable.payerId],
-                            receiverId = it[SettlementsTable.receiverId],
-                            cents = toCents(it[SettlementsTable.amount])
-                        )
-                    }
-
+                val expenses = GroupLedger.expensesOf(targetGroupId).map { it.entry }
+                val settlements = GroupLedger.paymentsOf(targetGroupId).map { BalanceCalculator.SettlementEntry(it.fromId, it.toId, it.cents) }
                 val result = BalanceCalculator.compute(expenses, settlements)
 
                 BalanceDto(
