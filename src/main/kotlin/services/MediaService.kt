@@ -11,6 +11,12 @@ import java.util.UUID
 
 class MediaService {
 
+    companion object {
+        /** Only for the tests, which never reach Cloudinary: what it would answer to a folder and an id. */
+        @Volatile
+        internal var standIn: ((folder: String, publicId: String) -> String?)? = null
+    }
+
     private val tag = "MediaService"
 
     private val cloudinary = Cloudinary(
@@ -30,6 +36,7 @@ class MediaService {
      * @return The secure HTTPS URL of the uploaded image, or null if the upload fails.
      */
     suspend fun uploadImage(fileBytes: ByteArray, folder: String, publicId: String): String? {
+        standIn?.let { return it(folder, publicId) }
         return withContext(Dispatchers.IO) {
             try {
                 val params = ObjectUtils.asMap(

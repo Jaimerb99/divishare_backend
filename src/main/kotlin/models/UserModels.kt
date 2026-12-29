@@ -125,12 +125,39 @@ data class ResetPasswordRequest(
     val newPassword: String
 )
 
+@Serializable
+data class GoogleStatusDto(val enabled: Boolean)
+
+/** [returnTo] is where the browser has to go back to: only the addresses of our own apps are accepted. */
+@Serializable
+data class GoogleStartRequest(val returnTo: String)
+
+@Serializable
+data class GoogleStartDto(val url: String, val ticket: String)
+
+/** [ticket] is the one of the start and [code] the one that the browser brought. [password], only when it is asked for. */
+@Serializable
+data class GoogleFinishRequest(val ticket: String, val code: String, val deviceId: String, val password: String? = null)
+
+/** With [needsPassword] there is an account with that email already: its password is asked for once, to join both. */
+@Serializable
+data class GoogleFinishDto(
+    val success: Boolean, val message: String, val email: String, val needsPassword: Boolean = false,
+    val userId: String? = null, val token: String? = null, val refreshToken: String? = null
+)
+
+/** Opens the live connection of a browser, once. */
+@Serializable
+data class LiveTicketResponse(val ticket: String)
+
 sealed class LoginResult {
     data class Success(val userId: String) : LoginResult()
     object InvalidCredentials : LoginResult()
     object DeactivatedReactivateNeeded : LoginResult()
     object PermanentlyDeleted : LoginResult()
     object WrongAuthProvider : LoginResult()
+    /** From Google, with an account of that email that has a password. */
+    object PasswordNeeded : LoginResult()
 }
 
 // Emails are compared in lower case, so every request that carries one is normalized on arrival

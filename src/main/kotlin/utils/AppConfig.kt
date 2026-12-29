@@ -27,6 +27,24 @@ object AppConfig {
     val jwtIssuer = env("JWT_ISSUER", "http://localhost:8080/")
     val jwtAudience = env("JWT_AUDIENCE", "divishare-users")
 
+    // Address of this server as people see it, without the final slash. Google sends the browser back to it
+    val publicUrl = env("PUBLIC_URL", if (isProduction) "https://divishare.duckdns.org" else "http://localhost:8080").trimEnd('/')
+
+    // Web pages allowed to call the API from a browser (CORS), separated by commas, each as scheme://host[:port].
+    // In production nothing is allowed until it is set
+    val corsAllowedOrigins: List<String> = env("CORS_ALLOWED_ORIGINS", if (isProduction) "" else "http://localhost:8081")
+        .split(',').map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
+
+    // Page of the app in Google Play, for the invitation links. Empty while it is not open to everybody
+    val storeUrl = env("STORE_URL")
+
+    // Behind Caddy every request seems to come from the same place: the real address is in X-Forwarded-For
+    val trustProxy = env("TRUST_PROXY", isProduction.toString()) == "true"
+
+    // Signing in with Google (docs/GOOGLE.md). Without them the button is not shown
+    val googleClientId = env("GOOGLE_CLIENT_ID")
+    val googleClientSecret = env("GOOGLE_CLIENT_SECRET")
+
     // Refuses sign-ups whose email domain has no mail server (turn off with CHECK_EMAIL_DOMAINS=false)
     val checkEmailDomains = env("CHECK_EMAIL_DOMAINS", "true") != "false"
 

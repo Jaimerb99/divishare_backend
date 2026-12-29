@@ -6,6 +6,7 @@ import com.jrb.utils.RequestValidation.toUuidOrReject
 import com.jrb.utils.RequestValidation
 import com.jrb.db.GroupInvitationsTable
 import com.jrb.db.GroupMembersTable
+import com.jrb.db.ActivityLogsTable
 import com.jrb.db.GroupsTable
 import com.jrb.db.UsersTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
@@ -20,19 +21,22 @@ import com.jrb.models.InvitationDto
 import com.jrb.models.InvitationPreviewDto
 import com.jrb.models.JoinGroupRequest
 import com.jrb.models.UpdateGroupRequest
+import com.jrb.notifications.Notices
 import com.jrb.utils.AppLogger
 import com.jrb.utils.AuditUtils
 import com.jrb.utils.Constants
+import com.jrb.utils.LiveUpdates
 import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.SecurityUtils
 import com.jrb.utils.rejectBadRequest
-import com.jrb.utils.rejectConflict
 import org.jetbrains.exposed.sql.ResultRow
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
 import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.sql.count
 import org.jetbrains.exposed.sql.deleteWhere
+import org.jetbrains.exposed.sql.max
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.select
 import org.jetbrains.exposed.sql.update
@@ -48,6 +52,7 @@ class GroupService {
             dbQuery {
                 val now = System.currentTimeMillis()
                 RequestValidation.requireValidGroup(request.name, request.icon)
+                RequestValidation.requireValidCurrency(request.currency)
                 val newGroupId = request.id.toUuidOrReject()
 
                 // Verify if group ID already exists
@@ -62,7 +67,7 @@ class GroupService {
                     it[currency] = request.currency
                     it[icon] = request.icon
                     it[createdById] = authenticatedUserId
-                    it[createdAt] = request.createdAt
+                    it[createdAt] = RequestValidation.sensibleDate(request.createdAt, now)
                     it[updatedAt] = now
                 }
 
@@ -81,7 +86,7 @@ class GroupService {
                 }
 
                 val memberDtos = (listOf(creator) + otherMembers).map { memberReq ->
-                    insertMemberAndGetDto(newGroupId, memberReq, now)
+                    insertMemberAndGetDto(newGroupId, memberReq, now, isNewGroup = true)
                 }
 
                 AuditUtils.logAction(
@@ -169,9 +174,14 @@ class GroupService {
                 val avatars = avatarUrlsByUser(allMembers)
                 val membersByGroup = allMembers.groupBy { it[GroupMembersTable.groupId] }
 
+                val revisions = revisionsOf(userGroupIds)
+
                 groupsRows.map { groupRow ->
-                    val members = membersByGroup[groupRow[GroupsTable.id]].orEmpty().map { it.toMemberDto(avatars) }
-                    groupRow.toGroupDto(members)
+                    val groupId = groupRow[GroupsTable.id]
+                    groupRow.toGroupDto(membersByGroup[groupId].orEmpty().map { it.toMemberDto(avatars) }).copy(
+                        revision = revisions[groupId],
+                        isArchived = membersByGroup[groupId].orEmpty().any { it[GroupMembersTable.userId] == authenticatedUserId && it[GroupMembersTable.archivedAt] != null }
+                    )
                 }
             }
         } catch (e: Exception) {
@@ -199,6 +209,7 @@ class GroupService {
                 if (updatedRows == 0) {
                     rejectNotFound(Constants.Messages.GROUP_NOT_FOUND)
                 }
+                request.weights?.let { setWeights(targetGroupId, it, now) }
 
                 AuditUtils.logAction(
                     groupId = targetGroupId,
@@ -220,6 +231,51 @@ class GroupService {
         }
     }
 
+    // The part of whoever comes in: with 60 and 40, a 1 would be nothing. MUST be called inside a dbQuery block
+    private fun smallestWeight(groupId: UUID): Double = GroupMembersTable
+        .slice(GroupMembersTable.weight)
+        .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() and GroupMembersTable.leftAt.isNull() }
+        .map { it[GroupMembersTable.weight] }.filter { it > 0 }.minOrNull() ?: 1.0
+
+    private fun requireSensibleWeight(weight: Double) {
+        if (!weight.isFinite() || weight < 0.0 || weight > Constants.Validation.MAX_WEIGHT) rejectBadRequest()
+    }
+
+    // MUST be called inside a dbQuery block
+    private fun setWeights(groupId: UUID, weights: Map<String, Double>, now: Long) {
+        val byMember = weights.mapKeys { it.key.toUuidOrReject() }
+        byMember.values.forEach(::requireSensibleWeight)
+        if (byMember.values.none { it > 0.0 }) rejectBadRequest()
+        RequestValidation.ensureActiveMembers(groupId, byMember.keys)
+        byMember.forEach { (memberId, weight) ->
+            GroupMembersTable.update({ GroupMembersTable.id eq memberId }) {
+                it[this.weight] = weight
+                it[updatedAt] = now
+            }
+        }
+    }
+
+    /** Puts the group away from the list of this person, or brings it back. The others do not notice. */
+    suspend fun setArchived(authenticatedUserId: UUID, targetGroupId: UUID, isArchived: Boolean) = dbQuery {
+        SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+        GroupMembersTable.update({
+            (GroupMembersTable.groupId eq targetGroupId) and (GroupMembersTable.userId eq authenticatedUserId) and GroupMembersTable.deletedAt.isNull()
+        }) { it[archivedAt] = if (isArchived) System.currentTimeMillis() else null }
+    }
+
+    /** Whether this person wants to confirm the payments others make to them. What is already waiting goes on waiting. */
+    suspend fun setPaymentReview(authenticatedUserId: UUID, targetGroupId: UUID, reviewsPayments: Boolean) = dbQuery {
+        SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+        reviewPayments(authenticatedUserId, targetGroupId, reviewsPayments)
+        LiveUpdates.groupChanged(targetGroupId)
+    }
+
+    private fun reviewPayments(userId: UUID, groupId: UUID, reviews: Boolean) {
+        GroupMembersTable.update({
+            (GroupMembersTable.groupId eq groupId) and (GroupMembersTable.userId eq userId) and GroupMembersTable.deletedAt.isNull()
+        }) { it[reviewsPayments] = reviews }
+    }
+
     suspend fun addMembersToGroup(authenticatedUserId: UUID, targetGroupId: UUID, request: AddGroupMembersRequest): List<GroupMemberDto>? {
         return try {
             dbQuery {
@@ -227,6 +283,12 @@ class GroupService {
                 val now = System.currentTimeMillis()
 
                 val newMembers = request.members.map { memberReq ->
+                    // The same request again, because its answer was lost: this one is already in
+                    val chosenId = memberReq.id?.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
+                    if (chosenId != null) {
+                        memberOf(targetGroupId, chosenId)?.let { return@map it }
+                    }
+
                     // Check if the registered user is already a member of the group
                     if (memberReq.userId != null) {
                         val userUuid = memberReq.userId.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
@@ -293,6 +355,7 @@ class GroupService {
                 }
 
                 if (updatedRows > 0) {
+                    memberRow[GroupMembersTable.userId]?.let { LiveUpdates.leftGroup(targetGroupId, it) }
                     AuditUtils.logAction(
                         groupId = targetGroupId,
                         userId = authenticatedUserId,
@@ -346,10 +409,13 @@ class GroupService {
                     GroupMembersTable.update({ GroupMembersTable.id eq memberId }) {
                         it[userId] = null
                         it[leftAt] = now
+                        it[archivedAt] = null
+                        it[reviewsPayments] = false
                         it[updatedAt] = now
                     }
                     touchGroup(targetGroupId, now)
                 }
+                LiveUpdates.leftGroup(targetGroupId, authenticatedUserId)
 
                 AuditUtils.logAction(
                     groupId = targetGroupId,
@@ -498,6 +564,7 @@ class GroupService {
                     )
                     UUID.fromString(member.id)
                 }
+                reviewPayments(authenticatedUserId, targetGroupId, request.reviewsPayments)
                 touchGroup(targetGroupId, now)
 
                 AuditUtils.logAction(
@@ -508,6 +575,7 @@ class GroupService {
                     action = Constants.Audit.ACTION_JOIN,
                     timestamp = now
                 )
+                Notices.joined(targetGroupId, authenticatedUserId)
                 AppLogger.info(tag, Constants.Logging.LogMessages.GROUP_JOIN_SUCCESS.format(authenticatedUserId, targetGroupId))
 
                 loadGroupDto(targetGroupId)
@@ -596,6 +664,16 @@ class GroupService {
         GroupsTable.update({ GroupsTable.id eq groupId }) { it[updatedAt] = now }
     }
 
+    // Every change of a group leaves a line in its log, and lines are never taken away. The count tells apart two of the same millisecond
+    private fun revisionsOf(groupIds: List<UUID>): Map<UUID, String> {
+        val lines = ActivityLogsTable.id.count()
+        val latest = ActivityLogsTable.createdAt.max()
+        return ActivityLogsTable.slice(ActivityLogsTable.groupId, lines, latest)
+            .select { ActivityLogsTable.groupId inList groupIds }
+            .groupBy(ActivityLogsTable.groupId)
+            .associate { it[ActivityLogsTable.groupId] to "${it[lines]}-${it[latest]}" }
+    }
+
     private fun loadGroupDto(groupId: UUID): GroupDto {
         val memberRows = GroupMembersTable
             .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
@@ -609,6 +687,7 @@ class GroupService {
         val userIds = memberRows.mapNotNull { it[GroupMembersTable.userId] }.distinct()
         if (userIds.isEmpty()) return emptyMap()
         return UsersTable
+            .slice(UsersTable.id, UsersTable.avatarUrl)
             .select { (UsersTable.id inList userIds) and UsersTable.avatarUrl.isNotNull() }
             .associate { it[UsersTable.id] to it[UsersTable.avatarUrl].orEmpty() }
     }
@@ -621,6 +700,8 @@ class GroupService {
         accountDeleted = this[GroupMembersTable.accountDeleted],
         leftAt = this[GroupMembersTable.leftAt],
         avatarUrl = this[GroupMembersTable.userId]?.let { avatars[it] },
+        weight = this[GroupMembersTable.weight],
+        reviewsPayments = this[GroupMembersTable.reviewsPayments],
         updatedAt = this[GroupMembersTable.updatedAt],
         deletedAt = this[GroupMembersTable.deletedAt]
     )
@@ -637,16 +718,24 @@ class GroupService {
         members = members
     )
 
+    private fun memberOf(groupId: UUID, memberId: UUID): GroupMemberDto? = GroupMembersTable
+        .select {
+            (GroupMembersTable.id eq memberId) and (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull()
+        }
+        .singleOrNull()?.let { row -> row.toMemberDto(avatarUrlsByUser(listOf(row))) }
+
     // A user who was removed earlier gets the old member back, so their previous records stay linked to them
     private fun insertMemberAndGetDto(
         groupId: UUID,
         memberReq: CreateMemberRequest,
         now: Long,
-        memberId: UUID = UUID.randomUUID()
+        memberId: UUID = UUID.randomUUID(),
+        // Nobody can have been in it before
+        isNewGroup: Boolean = false
     ): GroupMemberDto {
         val chosenId = memberReq.id?.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
         // A repeated request must not fail because the member it created before is already there
-        chosenId?.let { id ->
+        chosenId?.takeUnless { isNewGroup }?.let { id ->
             GroupMembersTable.select { (GroupMembersTable.id eq id) and (GroupMembersTable.groupId eq groupId) }
                 .singleOrNull()?.let { return it.toMemberDto() }
         }
@@ -654,6 +743,7 @@ class GroupService {
             memberReq.name, Constants.Validation.MEMBER_NAME_MAX_LENGTH, Constants.Messages.INVALID_MEMBER_NAME
         )
 
+        memberReq.weight?.let(::requireSensibleWeight)
         val userUuid = memberReq.userId?.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
 
         val userRow = userUuid?.let { id ->
@@ -661,13 +751,14 @@ class GroupService {
                 ?: rejectNotFound(Constants.Messages.USER_NOT_FOUND)
         }
 
-        val removedMember = userUuid?.let { id ->
+        val removedMember = userUuid?.takeUnless { isNewGroup }?.let { id ->
             GroupMembersTable.select {
                 (GroupMembersTable.groupId eq groupId) and
                         (GroupMembersTable.userId eq id) and
                         GroupMembersTable.deletedAt.isNotNull()
             }.singleOrNull()
         }
+        val newWeight = memberReq.weight ?: if (isNewGroup) 1.0 else smallestWeight(groupId)
         val effectiveId = removedMember?.get(GroupMembersTable.id) ?: chosenId ?: memberId
 
         if (removedMember != null) {
@@ -675,6 +766,9 @@ class GroupService {
                 it[name] = memberReq.name
                 it[updatedAt] = now
                 it[deletedAt] = null
+                memberReq.weight?.let { chosen -> it[weight] = chosen }
+                it[archivedAt] = null
+                it[reviewsPayments] = false
             }
         } else {
             GroupMembersTable.insert {
@@ -682,6 +776,7 @@ class GroupService {
                 it[this.groupId] = groupId
                 it[userId] = userUuid
                 it[name] = memberReq.name
+                it[weight] = newWeight
                 it[updatedAt] = now
             }
         }
@@ -692,6 +787,7 @@ class GroupService {
             userId = memberReq.userId,
             name = memberReq.name,
             avatarUrl = userRow?.get(UsersTable.avatarUrl),
+            weight = memberReq.weight ?: removedMember?.get(GroupMembersTable.weight) ?: newWeight,
             updatedAt = now
         )
     }

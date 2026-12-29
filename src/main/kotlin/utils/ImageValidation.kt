@@ -24,6 +24,9 @@ object ImageValidation {
         return bytes
     }
 
+    /** For a picture that did not come from the app (the photo of a Google account). */
+    fun isAccepted(bytes: ByteArray): Boolean = bytes.size <= Constants.Validation.IMAGE_MAX_BYTES && isSupportedImage(bytes)
+
     // JPEG, PNG and WebP, recognised by their signature and not by what the client claims
     private fun isSupportedImage(b: ByteArray): Boolean {
         fun startsWith(vararg prefix: Int) =

@@ -17,6 +17,10 @@ data class GroupDto(
     val createdAt: Long,
     val updatedAt: Long,
     val deletedAt: Long? = null,
+    // Changes when anything of the group does: with the same one, the expenses and payments a device has are still good
+    val revision: String? = null,
+    // Whoever asks has put it away from their list
+    val isArchived: Boolean = false,
     // Optional list of members to send everything in a single request
     val members: List<GroupMemberDto> = emptyList()
 )
@@ -30,6 +34,8 @@ data class GroupMemberDto(
     val accountDeleted: Boolean = false, // The person deleted their account; the name is an anonymous placeholder
     val leftAt: Long? = null, // The person left the group; clients show a "left" chip next to the name
     val avatarUrl: String? = null, // Profile picture of a registered member
+    val weight: Double = 1.0, // Part of the usual split of the group
+    val reviewsPayments: Boolean = false, // Confirms the payments that others say they have made to them
     val updatedAt: Long,
     val deletedAt: Long? = null
 )
@@ -52,15 +58,25 @@ data class CreateGroupRequest(
 @Serializable
 data class UpdateGroupRequest(
     val name: String,
-    val icon: String
+    val icon: String,
+    // The usual split: member id -> weight. Null leaves it as it was
+    val weights: Map<String, Double>? = null
 )
+
+@Serializable
+data class ArchiveGroupRequest(val isArchived: Boolean)
+
+@Serializable
+data class PaymentReviewRequest(val reviewsPayments: Boolean)
 
 @Serializable
 data class CreateMemberRequest(
     val userId: String?,
     val name: String,
     // Chosen by the client, so what it queued while offline already points at the member that will exist
-    val id: String? = null
+    val id: String? = null,
+    // Their part of the usual split. Null: like the others
+    val weight: Double? = null
 )
 
 @Serializable
@@ -102,5 +118,7 @@ data class ClaimableMemberDto(
 @Serializable
 data class JoinGroupRequest(
     val code: String,
-    val claimMemberId: String? = null
+    val claimMemberId: String? = null,
+    // Whether they want to confirm the payments made to them
+    val reviewsPayments: Boolean = false
 )

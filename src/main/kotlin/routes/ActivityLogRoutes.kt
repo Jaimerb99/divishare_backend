@@ -1,5 +1,6 @@
 package com.jrb.routes
 
+import com.jrb.utils.RequestValidation.toUuidOrReject
 import com.jrb.services.ActivityLogService
 import com.jrb.utils.Constants
 import com.jrb.utils.Messages
@@ -34,8 +35,10 @@ fun Route.activityLogRoutes(activityLogService: ActivityLogService) {
                 // 2. Extract pagination parameters
                 val (page, limit) = call.getPaginationParams(defaultLimit = 30)
 
+                val entityId = call.request.queryParameters["entityId"]?.toUuidOrReject()
+
                 // 3. Fetch the paginated logs from the Service layer
-                val paginatedLogs = activityLogService.getActivityLogsForGroup(authenticatedUserId, targetGroupId, page, limit)
+                val paginatedLogs = activityLogService.getActivityLogsForGroup(authenticatedUserId, targetGroupId, page, limit, entityId)
 
                 // 4. Return the appropriate HTTP response
                 if (paginatedLogs != null) {

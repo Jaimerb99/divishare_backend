@@ -44,6 +44,7 @@ object Constants {
         const val MEMBER_ADD_FAILED = "member_add_failed"
         const val MEMBER_REMOVE_FAILED = "member_remove_failed"
         const val EXPENSE_NOT_FOUND = "expense_not_found"
+        const val EXPENSE_CLOSED = "expense_closed"
         const val EXPENSE_PARTLY_SETTLED = "expense_partly_settled"
         const val EXPENSE_UPDATE_FAILED = "expense_update_failed"
         const val EXPENSE_DELETE_FAILED = "expense_delete_failed"
@@ -84,6 +85,16 @@ object Constants {
         const val BALANCE_FETCH_FAILED = "balance_fetch_failed"
         const val PIN_LOCKED = "pin_locked"
         const val RECOVERY_TOO_SOON = "recovery_too_soon"
+        const val TOO_MANY_ATTEMPTS = "too_many_attempts"
+        const val EMAIL_NOT_SENT = "email_not_sent"
+        const val INVALID_DESCRIPTION = "invalid_description"
+        const val PUSH_NOT_SENT = "push_not_sent"
+        const val REMINDER_NO_ACCOUNT = "reminder_no_account"
+        const val REMINDER_NOTHING_OWED = "reminder_nothing_owed"
+        const val REMINDER_TOO_SOON = "reminder_too_soon"
+        const val GOOGLE_OFF = "google_off"
+        const val GOOGLE_EXPIRED = "google_expired"
+        const val GOOGLE_NEEDS_PASSWORD = "google_needs_password"
     }
 
     object Localization {
@@ -104,6 +115,7 @@ object Constants {
         const val REFRESH_TOKEN_EXPIRATION_DAYS = 90L
         // How long the previous refresh token is still accepted when the app never used the new one
         const val PREVIOUS_REFRESH_TOKEN_TTL_MS = 72 * 60 * 60 * 1000L
+        const val LIVE_TICKET_TTL_MS = 30_000L
         const val AUTH_JWT_NAME = "auth-jwt"
         const val CLAIM_EMAIL = "email"
         const val PIN_MIN = 100000
@@ -119,6 +131,12 @@ object Constants {
         // Half a cent: amounts travel as decimals, so the shares of an expense may differ from its total by rounding
         const val SPLIT_TOLERANCE = 0.005
         const val GROUP_NAME_MAX_LENGTH = 128
+        const val DESCRIPTION_MAX_LENGTH = 255
+        const val ITEM_NAME_MAX_LENGTH = 100
+        const val MAX_ITEMS = 200
+        const val MAX_WEIGHT = 1000.0
+        const val CATEGORY_MAX_LENGTH = 50
+        const val RECEIPT_URL_MAX_LENGTH = 512
         const val MEMBER_NAME_MAX_LENGTH = 128
         const val USER_NAME_MAX_LENGTH = 128
         const val CONTACT_KEYS_MAX = 500
@@ -149,6 +167,7 @@ object Constants {
     // Auth related constants
     object Auth {
         const val PROVIDER_LOCAL = "LOCAL"
+        const val PROVIDER_GOOGLE = "GOOGLE"
     }
 
     // Logging tags and messages
@@ -286,6 +305,8 @@ object Constants {
         const val ACTION_CREATE = "CREATE"
         const val ACTION_UPDATE = "UPDATE"
         const val ACTION_DELETE = "DELETE"
+        const val ACTION_RESTORE = "RESTORE"
+        const val ACTION_CONFIRM = "CONFIRM"
         const val ACTION_JOIN = "JOIN"
         const val ACTION_LEAVE = "LEAVE"
     }

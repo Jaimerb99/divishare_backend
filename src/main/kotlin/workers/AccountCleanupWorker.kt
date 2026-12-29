@@ -1,8 +1,11 @@
 package com.jrb.workers
 
+import com.jrb.db.UserIdentitiesTable
 import com.jrb.db.GroupInvitationsTable
 import com.jrb.db.GroupMembersTable
 import com.jrb.db.GroupsTable
+import com.jrb.db.NoticesTable
+import com.jrb.db.PushDevicesTable
 import com.jrb.db.RefreshTokensTable
 import com.jrb.db.UsersTable
 import com.jrb.utils.AccountPolicy
@@ -109,6 +112,9 @@ class AccountCleanupWorker(
     private fun anonymize(userId: UUID, userEmail: String, now: Long) {
         // Must go first: refresh_tokens.email references users.email
         RefreshTokensTable.deleteWhere { RefreshTokensTable.email eq userEmail }
+        UserIdentitiesTable.deleteWhere { UserIdentitiesTable.userId eq userId }
+        PushDevicesTable.deleteWhere { PushDevicesTable.userId eq userId }
+        NoticesTable.deleteWhere { NoticesTable.userId eq userId }
 
         UsersTable.update({ UsersTable.id eq userId }) {
             it[UsersTable.email] = "${Constants.User.DELETED_EMAIL_PREFIX}$userId${Constants.User.DELETED_EMAIL_DOMAIN}"

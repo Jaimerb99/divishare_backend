@@ -86,6 +86,15 @@ fun Route.settlementRoutes(settlementService: SettlementService) {
                 }
             }
 
+            // POST: the receiver confirms a payment that was waiting for them
+            post("/{settlementId}/confirm") {
+                val lang = call.getLanguage()
+                val authenticatedUserId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@post
+                val settlementId = call.getUuidPathParameterOrRespond("settlementId", Constants.Messages.ERROR_BAD_REQUEST, lang) ?: return@post
+                settlementService.confirmSettlement(authenticatedUserId, settlementId)
+                call.respond(HttpStatusCode.NoContent)
+            }
+
             // DELETE: Soft deletes a settlement
             delete("/{settlementId}") {
                 val lang = call.getLanguage()

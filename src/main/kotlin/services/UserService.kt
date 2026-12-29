@@ -1,5 +1,12 @@
 package com.jrb.services
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import java.security.SecureRandom
+import com.jrb.utils.rejectUnavailable
+import com.jrb.utils.RequestRejectedException
+import com.jrb.utils.Messages
+import com.jrb.db.UserIdentitiesTable
 import com.jrb.db.GroupMembersTable
 import com.jrb.db.GroupsTable
 import com.jrb.db.PendingRegistrationsTable
@@ -27,6 +34,7 @@ import com.jrb.utils.rejectBadRequest
 import com.jrb.utils.rejectNotFound
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
+import com.jrb.utils.SecurityUtils
 import com.jrb.utils.TokenManager
 import com.jrb.utils.rejectTooManyRequests
 import com.jrb.utils.rethrowIfExpected
@@ -51,6 +59,7 @@ class UserService {
 
     private val tag = Constants.Logging.USER_SERVICE_TAG
     private val emailService = EmailService()
+    private val secureRandom = SecureRandom()
 
     // ==========================================
     //  AUTHENTICATION (Register & Login)
@@ -63,11 +72,14 @@ class UserService {
         ProfilePolicy.requireValidBirthDate(request.birthDate)
         EmailDomainCheck.requireDeliverable(request.email)
 
+        // Slow on purpose, so it is done before taking one of the few connections to the database
+        val hashedPassword = hashOf(request.password)
+
         return try {
-            dbQuery {
+            val numericPin = dbQuery {
                 if (UsersTable.select { UsersTable.email eq request.email }.count() > 0) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.REGISTRATION_EMAIL_EXISTS.format(request.email))
-                    return@dbQuery false
+                    return@dbQuery null
                 }
 
                 if (request.phone != null && isPhoneTaken(request.phone)) {
@@ -88,24 +100,32 @@ class UserService {
                 PendingRegistrationsTable.insert {
                     it[email] = request.email
                     it[name] = request.name
-                    it[passwordHash] = BCrypt.hashpw(request.password, BCrypt.gensalt())
+                    it[passwordHash] = hashedPassword
                     it[phone] = request.phone
                     it[birthDate] = request.birthDate
                     it[pin] = numericPin
                     it[expiresAt] = now + Constants.Security.PIN_TTL_MS
                     it[attempts] = 0
                 }
-                AppLogger.info(tag, Constants.Logging.LogMessages.REGISTRATION_CODE_SENT.format(request.email))
+                numericPin
+            } ?: return false
 
-                val subject = com.jrb.utils.Messages.get(Constants.Messages.EMAIL_VERIFICATION_SUBJECT, lang)
-                val body = com.jrb.utils.Messages.get(Constants.Messages.EMAIL_VERIFICATION_BODY, lang, numericPin)
-                emailService.sendEmail(request.email, subject, body)
-                true
+            // Outside the transaction: the mail server can take seconds, and there are only three connections to the database
+            val subject = Messages.get(Constants.Messages.EMAIL_VERIFICATION_SUBJECT, lang)
+            val body = Messages.get(Constants.Messages.EMAIL_VERIFICATION_BODY, lang, numericPin)
+            if (!emailService.sendEmail(request.email, subject, body) && emailService.isConfigured) {
+                // Nobody has the code, so it must not make them wait to ask for another one
+                dbQuery { PendingRegistrationsTable.deleteWhere { PendingRegistrationsTable.email eq request.email } }
+                rejectUnavailable(Constants.Messages.EMAIL_NOT_SENT)
             }
+            AppLogger.info(tag, Constants.Logging.LogMessages.REGISTRATION_CODE_SENT.format(request.email))
+            true
         } catch (e: Exception) {
-            e.rethrowIfExpected()
-            AppLogger.error(tag, Constants.Logging.LogMessages.REGISTRATION_ERROR.format(request.email), e)
-            false
+            // A failure is thrown (500): answering false would say that the email is already registered
+            if (e !is RequestRejectedException && e !is DuplicateEntityException) {
+                AppLogger.error(tag, Constants.Logging.LogMessages.REGISTRATION_ERROR.format(request.email), e)
+            }
+            throw e
         }
     }
 
@@ -162,52 +182,95 @@ class UserService {
     }
 
     suspend fun loginUser(request: LoginRequest): LoginResult {
-        return try {
-            dbQuery {
-                val userRow = UsersTable.select { UsersTable.email eq request.email }.singleOrNull()
+        // A failure of the database is thrown (500): it must not be answered as a wrong password
+        val userRow = dbQuery { UsersTable.select { UsersTable.email eq request.email }.singleOrNull() }
 
-                if (userRow == null) {
-                    AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_USER_NOT_FOUND.format(request.email))
-                    return@dbQuery LoginResult.InvalidCredentials
-                }
-
-                if (userRow[UsersTable.authProvider] != Constants.Auth.PROVIDER_LOCAL) {
-                    AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_WRONG_PROVIDER.format(UsersTable.authProvider, request.email))
-                    return@dbQuery LoginResult.WrongAuthProvider
-                }
-
-                val storedHash = userRow[UsersTable.passwordHash] ?: run {
-                    AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_NO_HASH.format(request.email))
-                    return@dbQuery LoginResult.InvalidCredentials
-                }
-
-                val isPasswordValid = BCrypt.checkpw(request.password, storedHash)
-                if (!isPasswordValid) {
-                    AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_INVALID_PASSWORD.format(request.email))
-                    return@dbQuery LoginResult.InvalidCredentials
-                }
-
-                if (userRow[UsersTable.deletedAt] != null) {
-                    if (userRow.isPermanentlyDeleted()) {
-                        AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_USER_PERMANENTLY_DELETED.format(request.email))
-                        return@dbQuery LoginResult.PermanentlyDeleted
-                    }
-                    AppLogger.info(tag, Constants.Logging.LogMessages.LOGIN_REACTIVATION_REQUIRED.format(request.email))
-                    return@dbQuery LoginResult.DeactivatedReactivateNeeded
-                }
-
-                if (!userRow[UsersTable.isActive]) {
-                    AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_USER_INACTIVE.format(request.email))
-                    return@dbQuery LoginResult.InvalidCredentials
-                }
-
-                val userId = userRow[UsersTable.id].toString()
-                LoginResult.Success(userId)
-            }
-        } catch (e: Exception) {
-            AppLogger.error(tag, Constants.Logging.LogMessages.LOGIN_ERROR.format(request.email), e)
-            LoginResult.InvalidCredentials
+        if (userRow == null) {
+            AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_USER_NOT_FOUND.format(request.email))
+            return LoginResult.InvalidCredentials
         }
+
+        val storedHash = userRow[UsersTable.passwordHash]
+        if (storedHash == null) {
+            AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_NO_HASH.format(request.email))
+            // One made with Google has no password until its owner asks for one
+            return if (userRow[UsersTable.authProvider] == Constants.Auth.PROVIDER_LOCAL) LoginResult.InvalidCredentials
+            else LoginResult.WrongAuthProvider
+        }
+
+        // Slow on purpose, so it is checked without holding a connection to the database
+        val isPasswordValid = withContext(Dispatchers.Default) { BCrypt.checkpw(request.password, storedHash) }
+        if (!isPasswordValid) {
+            AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_INVALID_PASSWORD.format(request.email))
+            return LoginResult.InvalidCredentials
+        }
+        return userRow.accountStatus()
+    }
+
+    // What an account that has proved who it is can do
+    private fun ResultRow.accountStatus(): LoginResult = when {
+        isPermanentlyDeleted() -> LoginResult.PermanentlyDeleted
+        this[UsersTable.deletedAt] != null -> LoginResult.DeactivatedReactivateNeeded
+        !this[UsersTable.isActive] -> LoginResult.InvalidCredentials
+        else -> LoginResult.Success(this[UsersTable.id].toString())
+    }
+
+    /**
+     * Whoever Google says they are. The first time it makes their account, unless there is one with that email: then its
+     * password is asked for, once. Joining them without asking would let in whoever has that mailbox now.
+     * The email of the result is the one of the account, which may not be the one of Google.
+     */
+    suspend fun loginWithGoogle(person: GooglePerson, password: String?): Pair<LoginResult, String> {
+        fun join(id: UUID) = UserIdentitiesTable.insert {
+            it[provider] = Constants.Auth.PROVIDER_GOOGLE
+            it[subject] = person.subject
+            it[userId] = id
+            it[createdAt] = System.currentTimeMillis()
+        }
+
+        val known = dbQuery {
+            (UserIdentitiesTable innerJoin UsersTable).select {
+                (UserIdentitiesTable.provider eq Constants.Auth.PROVIDER_GOOGLE) and (UserIdentitiesTable.subject eq person.subject)
+            }.singleOrNull()
+        }
+        if (known != null) return known.accountStatus() to known[UsersTable.email]
+
+        val exists = dbQuery { UsersTable.select { UsersTable.email eq person.email }.count() > 0 }
+        if (!exists) {
+            val created = dbQuery {
+                val newId = UUID.randomUUID()
+                UsersTable.insert {
+                    it[id] = newId
+                    it[email] = person.email
+                    it[name] = person.name
+                    it[passwordHash] = null
+                    it[authProvider] = Constants.Auth.PROVIDER_GOOGLE
+                }
+                join(newId)
+                // They were half way through the other sign-up
+                PendingRegistrationsTable.deleteWhere { PendingRegistrationsTable.email eq person.email }
+                newId
+            }
+            AppLogger.info(tag, Constants.Logging.LogMessages.REGISTRATION_SUCCESS.format(person.email))
+            return LoginResult.Success(created.toString()) to person.email
+        }
+
+        if (password == null) return LoginResult.PasswordNeeded to person.email
+        // The same as signing in with it, and from then on Google is enough
+        val result = loginUser(LoginRequest(person.email, password, deviceId = ""))
+        if (result is LoginResult.Success) dbQuery {
+            val id = UUID.fromString(result.userId)
+            // The Google account of before, if they had another one
+            UserIdentitiesTable.deleteWhere {
+                (UserIdentitiesTable.userId eq id) and (UserIdentitiesTable.provider eq Constants.Auth.PROVIDER_GOOGLE)
+            }
+            join(id)
+        }
+        return result to person.email
+    }
+
+    suspend fun hasAvatar(userId: UUID): Boolean = dbQuery {
+        UsersTable.select { (UsersTable.id eq userId) and UsersTable.avatarUrl.isNotNull() }.count() > 0
     }
 
 // ==========================================
@@ -288,22 +351,17 @@ class UserService {
     suspend fun recoverPassword(email: String, lang: AppLanguage): Boolean {
         return try {
             AppLogger.info(tag, Constants.Logging.LogMessages.RECOVERY_REQUESTED.format(email))
-            dbQuery {
+            val numericPin = dbQuery {
                 val userRow = UsersTable.select { UsersTable.email eq email }.singleOrNull()
 
                 if (userRow == null) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.RECOVERY_USER_NOT_FOUND.format(email))
-                    return@dbQuery false
-                }
-
-                if (userRow[UsersTable.authProvider] != Constants.Auth.PROVIDER_LOCAL) {
-                    AppLogger.warn(tag, Constants.Logging.LogMessages.RECOVERY_UNSUPPORTED_PROVIDER.format(email))
-                    return@dbQuery false
+                    return@dbQuery null
                 }
 
                 if (userRow.isPermanentlyDeleted()) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.RECOVERY_ACCOUNT_PERMANENTLY_DELETED.format(email))
-                    return@dbQuery false
+                    return@dbQuery null
                 }
 
                 val now = System.currentTimeMillis()
@@ -317,12 +375,23 @@ class UserService {
                     it[resetPinAttempts] = 0
                 }
                 AppLogger.info(tag, Constants.Logging.LogMessages.PIN_GENERATED.format(email))
+                numericPin
+            } ?: return false
 
-                val subject = com.jrb.utils.Messages.get(Constants.Messages.EMAIL_RECOVERY_SUBJECT, lang)
-                val body = com.jrb.utils.Messages.get(Constants.Messages.EMAIL_RECOVERY_BODY, lang, numericPin)
-
-                emailService.sendEmail(email, subject, body)
+            // Outside the transaction, as in the sign-up
+            val subject = Messages.get(Constants.Messages.EMAIL_RECOVERY_SUBJECT, lang)
+            val body = Messages.get(Constants.Messages.EMAIL_RECOVERY_BODY, lang, numericPin)
+            val sent = emailService.sendEmail(email, subject, body)
+            if (!sent && emailService.isConfigured) {
+                dbQuery {
+                    UsersTable.update({ UsersTable.email eq email }) {
+                        it[resetPin] = null
+                        it[resetPinExpiresAt] = null
+                    }
+                }
+                rejectUnavailable(Constants.Messages.EMAIL_NOT_SENT)
             }
+            sent
         } catch (e: Exception) {
             e.rethrowIfExpected()
             AppLogger.error(tag, Constants.Logging.LogMessages.RECOVERY_ERROR.format(email), e)
@@ -354,6 +423,8 @@ class UserService {
     suspend fun resetPassword(request: ResetPasswordRequest): Boolean {
         CredentialPolicy.requireStrongPassword(request.newPassword)
 
+        val hashedPassword = hashOf(request.newPassword)
+
         return try {
             dbQuery {
                 val userRow = UsersTable.select { UsersTable.email eq request.email }.singleOrNull()
@@ -364,8 +435,6 @@ class UserService {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.PASSWORD_RESET_FAILED.format(request.email))
                     return@dbQuery false
                 }
-
-                val hashedPassword = BCrypt.hashpw(request.newPassword, BCrypt.gensalt())
 
                 val updatedCount = UsersTable.update({ UsersTable.email eq request.email }) {
                     it[passwordHash] = hashedPassword
@@ -405,7 +474,12 @@ class UserService {
         }
     }
 
-    private fun newPin(): String = (Constants.Security.PIN_MIN..Constants.Security.PIN_MAX).random().toString()
+    // It opens an account, so it must not be possible to guess the next one from the ones before
+    private fun newPin(): String =
+        (Constants.Security.PIN_MIN + secureRandom.nextInt(Constants.Security.PIN_MAX - Constants.Security.PIN_MIN + 1)).toString()
+
+    private suspend fun hashOf(password: String): String =
+        withContext(Dispatchers.Default) { BCrypt.hashpw(password, BCrypt.gensalt()) }
 
     // Compares the code in constant time and counts every wrong attempt through [onWrongPin]; after
     // PIN_MAX_ATTEMPTS the code is locked until it expires. MUST run inside a dbQuery block.
@@ -445,7 +519,9 @@ class UserService {
 
     suspend fun deleteUser(email: String): Boolean {
         return try {
-            dbQuery {
+            var closed: UUID? = null
+            val isDeleted = dbQuery {
+                closed = UsersTable.slice(UsersTable.id).select { UsersTable.email eq email }.singleOrNull()?.get(UsersTable.id)
                 val updatedCount = UsersTable.update({ UsersTable.email eq email }) {
                     it[isActive] = false
                     it[deletedAt] = System.currentTimeMillis()
@@ -461,6 +537,8 @@ class UserService {
                 }
                 isSuccess
             }
+            closed?.let(SecurityUtils::accountClosed)
+            isDeleted
         } catch (e: Exception) {
             AppLogger.error(tag, Constants.Logging.LogMessages.DELETE_USER_ERROR.format(email), e)
             false

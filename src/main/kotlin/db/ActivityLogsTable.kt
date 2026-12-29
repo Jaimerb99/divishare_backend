@@ -24,6 +24,9 @@ object ActivityLogsTable : Table("activity_logs") {
     // Example: {"field": "amount", "old": 50.0, "new": 80.0} or {"description": "Dinner"}
     val changesSummary = text("changes_summary").nullable()
 
+    // What an edit has changed, as JSON (ChangeDto)
+    val changes = text("changes").nullable()
+
     // When did this happen
     val createdAt = long("created_at")
 

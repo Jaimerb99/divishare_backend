@@ -13,12 +13,14 @@ import com.jrb.models.CreateSettlementRequest
 import com.jrb.models.PaginatedResponse
 import com.jrb.models.SettlementDto
 import com.jrb.models.UpdateSettlementRequest
+import com.jrb.notifications.Notices
 import com.jrb.utils.AppLogger
 import com.jrb.utils.AuditUtils
 import com.jrb.utils.Constants
 import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.SecurityUtils
+import org.jetbrains.exposed.sql.ResultRow
 import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
@@ -27,7 +29,6 @@ import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.select
 import org.jetbrains.exposed.sql.update
 import java.util.UUID
-import kotlin.math.ceil
 
 class SettlementService {
 
@@ -35,7 +36,8 @@ class SettlementService {
 
     // A payment is registered by the person who pays or the person who receives it; waiving the debt is up to the
     // receiver only. When the person involved has no account, the creator of the group acts for them.
-    private fun ensureCanRegister(callerId: UUID, groupId: UUID, payerId: UUID, receiverId: UUID, method: String) {
+    // Says whether the receiver has to confirm it, when it is somebody else who registers it and they want to check them.
+    private fun ensureCanRegister(callerId: UUID, groupId: UUID, payerId: UUID, receiverId: UUID, method: String): Boolean {
         val members = GroupMembersTable.select {
             (GroupMembersTable.groupId eq groupId) and (GroupMembersTable.id inList listOf(payerId, receiverId))
         }.associateBy { it[GroupMembersTable.id] }
@@ -51,7 +53,31 @@ class SettlementService {
         val allowed = if (method == Constants.Settlements.METHOD_WAIVED) actsFor(receiverId)
         else actsFor(payerId) || actsFor(receiverId)
         if (!allowed) throw SecurityException(Constants.Messages.UNAUTHORIZED_ACCESS)
+        return !actsFor(receiverId) && members[receiverId]?.get(GroupMembersTable.reviewsPayments) == true
     }
+
+    // The payment, once nobody else is changing the accounts of its group. MUST be called inside a dbQuery block
+    private fun lockedSettlement(id: UUID): ResultRow? {
+        fun row() = SettlementsTable.select { (SettlementsTable.id eq id) and SettlementsTable.deletedAt.isNull() }.singleOrNull()
+        SettledAccounts.lock((row() ?: return null)[SettlementsTable.groupId])
+        return row()
+    }
+
+    private fun ResultRow.toDto() = SettlementDto(
+        id = this[SettlementsTable.id].toString(),
+        groupId = this[SettlementsTable.groupId].toString(),
+        payerId = this[SettlementsTable.payerId].toString(),
+        receiverId = this[SettlementsTable.receiverId].toString(),
+        amount = this[SettlementsTable.amount],
+        method = this[SettlementsTable.method],
+        createdAt = this[SettlementsTable.createdAt],
+        updatedAt = this[SettlementsTable.updatedAt],
+        deletedAt = this[SettlementsTable.deletedAt],
+        isPending = this[SettlementsTable.isPending],
+        closedAt = this[SettlementsTable.closedAt]
+    )
+
+    private fun dtoOf(id: UUID) = SettlementsTable.select { SettlementsTable.id eq id }.single().toDto()
 
     suspend fun createSettlement(authenticatedUserId: UUID, request: CreateSettlementRequest): SettlementDto? {
         return try {
@@ -69,7 +95,7 @@ class SettlementService {
                 RequestValidation.requireValidName(request.method, Constants.Validation.SETTLEMENT_METHOD_MAX_LENGTH, Constants.Messages.INVALID_REQUEST_BODY)
                 if (payerId == receiverId) rejectBadRequest(Constants.Messages.SETTLEMENT_SAME_PARTIES)
                 RequestValidation.ensureActiveMembers(targetGroupId, listOf(payerId, receiverId))
-                ensureCanRegister(authenticatedUserId, targetGroupId, payerId, receiverId, request.method)
+                val mustConfirm = ensureCanRegister(authenticatedUserId, targetGroupId, payerId, receiverId, request.method)
 
                 // Verify if settlement ID already exists
                 val exists = SettlementsTable.select { SettlementsTable.id eq newSettlementId }.count() > 0
@@ -77,6 +103,7 @@ class SettlementService {
                     throw DuplicateEntityException(DuplicateErrorCode.SETTLEMENT_ID_ALREADY_EXISTS)
                 }
 
+                SettledAccounts.lock(targetGroupId)
                 SettlementsTable.insert {
                     it[id] = newSettlementId
                     it[groupId] = targetGroupId
@@ -84,7 +111,8 @@ class SettlementService {
                     it[this.receiverId] = receiverId
                     it[amount] = request.amount
                     it[method] = request.method
-                    it[createdAt] = request.createdAt
+                    it[isPending] = mustConfirm
+                    it[createdAt] = RequestValidation.sensibleDate(request.createdAt, now)
                     it[updatedAt] = now
                 }
 
@@ -96,20 +124,12 @@ class SettlementService {
                     action = Constants.Audit.ACTION_CREATE,
                     timestamp = now
                 )
+                Notices.settlement(targetGroupId, authenticatedUserId, payerId, receiverId, request.amount, request.method, mustConfirm)
+                SettledAccounts.close(targetGroupId, now)
 
                 AppLogger.info(tag, Constants.Logging.LogMessages.SETTLEMENT_CREATE_SUCCESS.format(request.id))
 
-                SettlementDto(
-                    id = request.id,
-                    groupId = request.groupId,
-                    payerId = request.payerId,
-                    receiverId = request.receiverId,
-                    amount = request.amount,
-                    method = request.method,
-                    createdAt = request.createdAt,
-                    updatedAt = now,
-                    deletedAt = null
-                )
+                dtoOf(newSettlementId)
             }
         } catch (e: Exception) {
             e.rethrowIfExpected()
@@ -130,35 +150,18 @@ class SettlementService {
 
                 val offset = ((page - 1) * limit).toLong()
 
-                val totalItems = SettlementsTable.select {
-                    (SettlementsTable.groupId eq targetGroupId) and SettlementsTable.deletedAt.isNull()
-                }.count()
-
-                val totalPages = ceil(totalItems.toDouble() / limit).toInt()
-
-                if (totalItems == 0L) {
-                    return@dbQuery PaginatedResponse(emptyList(), page, limit, 0, 0, false)
-                }
-
                 val settlementsRows = SettlementsTable.select {
                     (SettlementsTable.groupId eq targetGroupId) and SettlementsTable.deletedAt.isNull()
                 }
-                    .orderBy(SettlementsTable.createdAt to SortOrder.DESC)
+                    .orderBy(SettlementsTable.createdAt to SortOrder.DESC, SettlementsTable.id to SortOrder.ASC)
                     .limit(n = limit, offset = offset)
+                    .toList()
 
-                val items = settlementsRows.map { row ->
-                    SettlementDto(
-                        id = row[SettlementsTable.id].toString(),
-                        groupId = targetGroupId.toString(),
-                        payerId = row[SettlementsTable.payerId].toString(),
-                        receiverId = row[SettlementsTable.receiverId].toString(),
-                        amount = row[SettlementsTable.amount],
-                        method = row[SettlementsTable.method],
-                        createdAt = row[SettlementsTable.createdAt],
-                        updatedAt = row[SettlementsTable.updatedAt],
-                        deletedAt = row[SettlementsTable.deletedAt]
-                    )
+                val (totalItems, totalPages) = pagesOf(page, limit, settlementsRows.size) {
+                    SettlementsTable.select { (SettlementsTable.groupId eq targetGroupId) and SettlementsTable.deletedAt.isNull() }.count()
                 }
+
+                val items = settlementsRows.map { it.toDto() }
 
                 PaginatedResponse(
                     items = items,
@@ -185,9 +188,7 @@ class SettlementService {
             dbQuery {
                 val now = System.currentTimeMillis()
 
-                val settlementRow = SettlementsTable.select {
-                    (SettlementsTable.id eq targetSettlementId) and SettlementsTable.deletedAt.isNull()
-                }.singleOrNull()
+                val settlementRow = lockedSettlement(targetSettlementId)
 
                 if (settlementRow == null) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.SETTLEMENT_NOT_FOUND_LOG.format(targetSettlementId))
@@ -200,10 +201,17 @@ class SettlementService {
 
                 RequestValidation.requireValidAmount(request.amount)
                 RequestValidation.requireValidName(request.method, Constants.Validation.SETTLEMENT_METHOD_MAX_LENGTH, Constants.Messages.INVALID_REQUEST_BODY)
+                // The same people who could register it: nobody else changes what two people have settled
+                val mustConfirm = ensureCanRegister(
+                    authenticatedUserId, targetGroupId,
+                    settlementRow[SettlementsTable.payerId], settlementRow[SettlementsTable.receiverId], request.method
+                )
+                settlementRow[SettlementsTable.closedAt]?.let { SettledAccounts.reopen(targetGroupId, it, now) }
 
                 SettlementsTable.update({ SettlementsTable.id eq targetSettlementId }) {
                     it[amount] = request.amount
                     it[method] = request.method
+                    it[isPending] = mustConfirm
                     it[updatedAt] = now
                 }
 
@@ -216,19 +224,10 @@ class SettlementService {
                     timestamp = now
                 )
 
+                SettledAccounts.close(targetGroupId, now)
                 AppLogger.info(tag, Constants.Logging.LogMessages.SETTLEMENT_UPDATE_SUCCESS.format(targetSettlementId))
 
-                SettlementDto(
-                    id = targetSettlementId.toString(),
-                    groupId = targetGroupId.toString(),
-                    payerId = settlementRow[SettlementsTable.payerId].toString(),
-                    receiverId = settlementRow[SettlementsTable.receiverId].toString(),
-                    amount = request.amount,
-                    method = request.method,
-                    createdAt = settlementRow[SettlementsTable.createdAt],
-                    updatedAt = now,
-                    deletedAt = null
-                )
+                dtoOf(targetSettlementId)
             }
         } catch (e: Exception) {
             e.rethrowIfExpected()
@@ -237,14 +236,31 @@ class SettlementService {
         }
     }
 
+    /** Whoever is paid says that the money has arrived. Saying it twice does nothing; saying that it has not is deleting it. */
+    suspend fun confirmSettlement(userId: UUID, settlementId: UUID) = dbQuery {
+        val row = lockedSettlement(settlementId) ?: rejectNotFound(Constants.Messages.SETTLEMENT_NOT_FOUND)
+        val groupId = row[SettlementsTable.groupId]
+        val receiverId = row[SettlementsTable.receiverId]
+        SecurityUtils.ensureUserIsGroupMember(userId, groupId, tag)
+        // Only who could forgive the debt
+        ensureCanRegister(userId, groupId, row[SettlementsTable.payerId], receiverId, Constants.Settlements.METHOD_WAIVED)
+        if (!row[SettlementsTable.isPending]) return@dbQuery
+        val now = System.currentTimeMillis()
+        SettlementsTable.update({ SettlementsTable.id eq settlementId }) {
+            it[isPending] = false
+            it[updatedAt] = now
+        }
+        AuditUtils.logAction(groupId, userId, Constants.Audit.ENTITY_SETTLEMENT, settlementId, Constants.Audit.ACTION_CONFIRM, now)
+        Notices.answered(groupId, userId, row[SettlementsTable.payerId], receiverId, row[SettlementsTable.amount], isConfirmed = true)
+        SettledAccounts.close(groupId, now)
+    }
+
     suspend fun deleteSettlement(authenticatedUserId: UUID, targetSettlementId: UUID): Boolean {
         return try {
             dbQuery {
                 val now = System.currentTimeMillis()
 
-                val settlementRow = SettlementsTable.select {
-                    (SettlementsTable.id eq targetSettlementId) and SettlementsTable.deletedAt.isNull()
-                }.singleOrNull()
+                val settlementRow = lockedSettlement(targetSettlementId)
 
                 if (settlementRow == null) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.SETTLEMENT_NOT_FOUND_LOG.format(targetSettlementId))
@@ -254,6 +270,11 @@ class SettlementService {
                 val targetGroupId = settlementRow[SettlementsTable.groupId]
 
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
+                // The same people who could register it
+                ensureCanRegister(
+                    authenticatedUserId, targetGroupId,
+                    settlementRow[SettlementsTable.payerId], settlementRow[SettlementsTable.receiverId], settlementRow[SettlementsTable.method]
+                )
 
                 val updatedRows = SettlementsTable.update({ SettlementsTable.id eq targetSettlementId }) {
                     it[deletedAt] = now
@@ -261,6 +282,11 @@ class SettlementService {
                 }
 
                 if (updatedRows > 0) {
+                    settlementRow[SettlementsTable.closedAt]?.let { SettledAccounts.reopen(targetGroupId, it, now) }
+                    SettledAccounts.close(targetGroupId, now)
+                    if (settlementRow[SettlementsTable.isPending]) {
+                        Notices.answered(targetGroupId, authenticatedUserId, settlementRow[SettlementsTable.payerId], settlementRow[SettlementsTable.receiverId], settlementRow[SettlementsTable.amount], isConfirmed = false)
+                    }
                     AuditUtils.logAction(
                         groupId = targetGroupId,
                         userId = authenticatedUserId,

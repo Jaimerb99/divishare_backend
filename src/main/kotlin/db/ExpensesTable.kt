@@ -16,6 +16,11 @@ object ExpensesTable : Table("expenses") {
     val category = varchar("category", 50)
     val receiptUrl = varchar("receipt_url", 512).nullable()
 
+    // When several paid it: who and how much, as JSON (PayerShare). Null when it was only [paidById]
+    val payers = text("payers").nullable()
+    // The products of the ticket, as JSON (ExpenseItem)
+    val items = text("items").nullable()
+
     // Sync metadata
     val createdAt = long("created_at")
     val updatedAt = long("updated_at")
@@ -23,6 +28,9 @@ object ExpensesTable : Table("expenses") {
 
     // A paid-off expense that was taken off the list: it still counts in the balances
     val archivedAt = long("archived_at").nullable()
+
+    // The day everything it went with was paid in full. Null while something of it is still open
+    val closedAt = long("closed_at").nullable()
 
     override val primaryKey = PrimaryKey(id)
 

@@ -1,19 +1,24 @@
 package com.jrb.services
 
+import com.jrb.utils.AuditUtils
+import org.jetbrains.exposed.sql.Op
+import org.jetbrains.exposed.sql.and
 import com.jrb.db.ActivityLogsTable
+import com.jrb.db.SettlementsTable
 import com.jrb.db.UsersTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
 import com.jrb.models.ActivityLogDto
+import com.jrb.models.ActivityPaymentDto
 import com.jrb.models.PaginatedResponse
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import com.jrb.utils.SecurityUtils
 import com.jrb.utils.rethrowIfExpected
+import org.jetbrains.exposed.sql.ResultRow
 import org.jetbrains.exposed.sql.SortOrder
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 import org.jetbrains.exposed.sql.select
 import java.util.UUID
-import kotlin.math.ceil
 
 class ActivityLogService {
 
@@ -23,7 +28,9 @@ class ActivityLogService {
         authenticatedUserId: UUID,
         targetGroupId: UUID,
         page: Int,
-        limit: Int
+        limit: Int,
+        // Only what has happened to one expense, payment or member
+        entityId: UUID? = null
     ): PaginatedResponse<ActivityLogDto>? {
         return try {
             dbQuery {
@@ -33,24 +40,29 @@ class ActivityLogService {
                 // 2. Calculate pagination metrics
                 val offset = ((page - 1) * limit).toLong()
 
-                // Get the total number of logs for this group to calculate pages
-                val totalItems = ActivityLogsTable
-                    .select { ActivityLogsTable.groupId eq targetGroupId }
-                    .count()
-
-                val totalPages = ceil(totalItems.toDouble() / limit).toInt()
+                val asked = Op.build {
+                    val ofGroup = ActivityLogsTable.groupId eq targetGroupId
+                    if (entityId == null) ofGroup else ofGroup and (ActivityLogsTable.entityId eq entityId)
+                }
 
                 // 3. Fetch ONLY the requested page of logs
                 val logsRows = ActivityLogsTable
-                    .select { ActivityLogsTable.groupId eq targetGroupId }
+                    .select { asked }
                     .orderBy(ActivityLogsTable.createdAt to SortOrder.DESC)
                     .limit(n = limit, offset = offset) // <-- SQL LIMIT and OFFSET applied here
 
                 // 4. Map to DTOs
                 val rows = logsRows.toList()
+                val (totalItems, totalPages) = pagesOf(page, limit, rows.size) { ActivityLogsTable.select { asked }.count() }
                 val actorNames = UsersTable
+                    .slice(UsersTable.id, UsersTable.name)
                     .select { UsersTable.id inList rows.map { it[ActivityLogsTable.userId] }.distinct() }
                     .associate { it[UsersTable.id] to it[UsersTable.name] }
+                // Read from the payment itself, which is kept when it is undone: the lines written before this existed say it too
+                val payments = rows.filter { it[ActivityLogsTable.entityType] == Constants.Audit.ENTITY_SETTLEMENT }
+                    .map { it[ActivityLogsTable.entityId] }.distinct().ifEmpty { null }
+                    ?.let { ids -> SettlementsTable.select { SettlementsTable.id inList ids }.associate { it[SettlementsTable.id] to it.toPaymentDto() } }
+                    .orEmpty()
                 val items = rows.map { row ->
                     ActivityLogDto(
                         id = row[ActivityLogsTable.id].toString(),
@@ -61,7 +73,9 @@ class ActivityLogService {
                         entityId = row[ActivityLogsTable.entityId].toString(),
                         action = row[ActivityLogsTable.action],
                         changesSummary = row[ActivityLogsTable.changesSummary],
-                        createdAt = row[ActivityLogsTable.createdAt]
+                        createdAt = row[ActivityLogsTable.createdAt],
+                        changes = AuditUtils.readChanges(row[ActivityLogsTable.changes]),
+                        payment = payments[row[ActivityLogsTable.entityId]]
                     )
                 }
 
@@ -81,4 +95,11 @@ class ActivityLogService {
             null
         }
     }
+
+    private fun ResultRow.toPaymentDto() = ActivityPaymentDto(
+        payerId = this[SettlementsTable.payerId].toString(),
+        receiverId = this[SettlementsTable.receiverId].toString(),
+        amount = this[SettlementsTable.amount],
+        method = this[SettlementsTable.method]
+    )
 }

@@ -1,11 +1,25 @@
 package com.jrb.plugins
 
+import io.ktor.server.request.path
+import io.ktor.server.request.httpMethod
+import com.jrb.utils.AppLogger
+import com.jrb.services.GoogleSignIn
+import com.jrb.services.GoogleClient
 import com.jrb.models.GenericResponse
 import com.jrb.routes.activityLogRoutes
 import com.jrb.routes.currencyRoutes
 import com.jrb.routes.expenseRoutes
 import com.jrb.routes.groupRoutes
+import com.jrb.notifications.NoticeDispatcher
+import com.jrb.notifications.PushKeys
+import com.jrb.notifications.WebPushChannel
+import com.jrb.routes.inviteRoutes
 import com.jrb.routes.legalRoutes
+import com.jrb.routes.noticeRoutes
+import com.jrb.routes.recurringRoutes
+import com.jrb.services.NoticeService
+import com.jrb.services.RecurringExpenseService
+import com.jrb.workers.RecurringExpenseWorker
 import com.jrb.routes.liveRoutes
 import com.jrb.routes.mediaRoutes
 import com.jrb.routes.settlementRoutes
@@ -32,7 +46,7 @@ import io.ktor.server.websocket.pingPeriod
 import io.ktor.server.websocket.timeout
 import kotlin.time.Duration.Companion.seconds
 
-fun Application.configureRouting() {
+fun Application.configureRouting(workersEnabled: Boolean) {
     val userService = UserService()
     val expenseService = ExpenseService()
     val groupService = GroupService()
@@ -40,6 +54,14 @@ fun Application.configureRouting() {
     val settlementService = SettlementService()
     val activityLogService = ActivityLogService()
     val mediaService = MediaService()
+    val dispatcher = NoticeDispatcher { WebPushChannel(PushKeys.get()) }
+    val notices = NoticeService(dispatcher, balanceService)
+    val recurring = RecurringExpenseService()
+    if (workersEnabled) {
+        dispatcher.start()
+        RecurringExpenseWorker(recurring).start()
+    }
+    val google = GoogleSignIn(GoogleClient.of(environment.config))
 
     // A ping every so often tells a dead connection from a quiet one
     install(WebSockets) {
@@ -90,20 +112,21 @@ fun Application.configureRouting() {
 
         exception<Throwable> { call, cause ->
             val lang = call.getLanguage()
-            val errorMessage = cause.localizedMessage ?: ""
+            // The reason stays here: it can carry details of the database that are nobody's business
+            AppLogger.error("Routing", "${call.request.httpMethod.value} ${call.request.path()} failed", cause)
 
             call.respond(
                 HttpStatusCode.InternalServerError,
                 GenericResponse(
                     success = false,
-                    message = Messages.get(Constants.Messages.ERROR_INTERNAL_SERVER, lang, errorMessage)
+                    message = Messages.get(Constants.Messages.ERROR_INTERNAL_SERVER, lang)
                 )
             )
         }
     }
 
     routing {
-        userRoutes(userService)
+        userRoutes(userService, google, mediaService)
         currencyRoutes()
         expenseRoutes(expenseService)
         groupRoutes(groupService, balanceService)
@@ -111,6 +134,9 @@ fun Application.configureRouting() {
         activityLogRoutes(activityLogService)
         mediaRoutes(mediaService, userService, expenseService)
         liveRoutes()
+        noticeRoutes(notices)
+        recurringRoutes(recurring)
+        inviteRoutes()
         legalRoutes()
         get("/health") { call.respond(HttpStatusCode.OK, "OK") }
     }
