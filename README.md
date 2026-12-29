@@ -169,6 +169,12 @@ database:
 | `CLOUDINARY_CLOUD_NAME` | For uploads   | -                                            | Cloudinary cloud name                                                  |
 | `CLOUDINARY_API_KEY`    | For uploads   | -                                            | Cloudinary API key                                                     |
 | `CLOUDINARY_API_SECRET` | For uploads   | -                                            | Cloudinary API secret                                                  |
+| `PUBLIC_URL`            | No            | `https://divishare.duckdns.org` in production, `http://localhost:8080` otherwise | Public address of this server; Google returns to `PUBLIC_URL/users/google/back` |
+| `GOOGLE_CLIENT_ID`      | For Google    | -                                            | Web client of Google Cloud (see [docs/GOOGLE.md](docs/GOOGLE.md))      |
+| `GOOGLE_CLIENT_SECRET`  | For Google    | -                                            | Its secret. Without both, the app hides the button                     |
+| `CORS_ALLOWED_ORIGINS`  | For the web   | `http://localhost:8081` in development, none in production | Addresses of the web app, separated by commas            |
+| `STORE_URL`             | No            | -                                            | Page in Google Play, shown in the invitation links                     |
+| `TRUST_PROXY`           | No            | `true` in production                         | Reads the client address that Caddy sends, for the attempt limits      |
 | `APP_ENV`               | No            | -                                            | Set to `production` to abort startup when a required secret is missing |
 
 The remaining non-secret settings are compile-time constants in `utils/Constants.kt` (token lifetime, PIN range, grace period, localization, Cloudinary folders).
@@ -750,7 +756,13 @@ Legend: 🌐 public, 🔒 requires `Bearer` JWT. Responses are JSON, except `/he
 | `POST`   | `/settlements`                |  🔒  | Creates a settlement. The caller must be the payer or the receiver (the group creator acts for members without an account). `method` `WAIVED` ("guest") can only be registered by the receiver |
 | `GET`    | `/settlements/{groupId}`      |  🔒  | Paginated list (`page`, `limit`) |
 | `PUT`    | `/settlements/{settlementId}` |  🔒  | Updates amount or method         |
+| `POST`   | `/settlements/{settlementId}/confirm` |  🔒  | The receiver confirms a payment that was waiting for them |
 | `DELETE` | `/settlements/{settlementId}` |  🔒  | Soft-deletes a settlement        |
+| `PUT`    | `/groups/{groupId}/payment-review` |  🔒  | `{"reviewsPayments": true}`: whether the caller confirms the payments others register to them |
+
+**Payments to confirm.** When the receiver checks their payments, one registered by somebody else is stored with `isPending: true` and does not count in the balances until they confirm it. Saying that it has not arrived is deleting it; the payer is told either way. It can also be chosen on joining (`reviewsPayments` in `POST /groups/join`).
+
+**Settled accounts.** When the expenses and payments that are still open among some people add up to zero and somebody has paid, all of them get the same `closedAt` (the day of the last one). A closed expense cannot be edited (`409`, `expense_closed`); deleting one of its payments opens the account again. A later expense, even with an earlier date, belongs to another account.
 
 ### Media (`/media`)
 
