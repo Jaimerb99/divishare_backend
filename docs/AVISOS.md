@@ -2,11 +2,26 @@
 
 ## Avisos
 
-No hay que configurar nada: el servidor crea sus claves la primera vez y las guarda en la tabla `server_keys`.
+En el navegador no hay que configurar nada: el servidor crea sus claves la primera vez y las guarda en la tabla `server_keys`.
 
 1. Cada cambio escribe en `notices` lo que hay que contar, en la misma transacción. Si el cambio falla, no hay aviso.
 2. `NoticeDispatcher` junta lo que pasa en unos segundos y lo envía cifrado a los navegadores apuntados (`push_devices`).
-3. Android no usa Firebase: pregunta por lo nuevo (`GET /notifications?after=…`) cada 15 minutos como mínimo. Android decide el momento exacto.
+3. A Android lo despierta Firebase, **sin decirle qué ha pasado**: la app lo pregunta después (`GET /notifications?after=…`). Google no ve nombres ni importes.
+4. Por si Firebase falla o no está, Android también pregunta cada 15 minutos como mínimo. Nada se avisa dos veces.
+
+### Activar Firebase
+
+1. En [console.firebase.google.com](https://console.firebase.google.com), añade Firebase al proyecto DiviShare de Google Cloud, sin Analytics.
+2. Añade la app de Android `com.jrb.divishare` y guarda su `google-services.json` en `androidApp/`, en el proyecto de la app.
+3. En **Configuración → Cuentas de servicio**, genera una clave privada. **Es secreta: nunca en Git.** En el `.env` del servidor va entera, en base64 y en una línea:
+   ```
+   FIREBASE_ACCOUNT=…
+   ```
+4. En el servidor: `docker compose up -d --no-deps api`. En `GET /notifications/key` saldrá `"hasFirebase":true`.
+
+Si la clave se escapa, bórrala en Google Cloud → **Cuentas de servicio → Claves** y genera otra.
+
+### Qué se avisa
 
 | Qué se avisa | A quién |
 |:--|:--|

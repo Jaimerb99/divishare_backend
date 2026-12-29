@@ -22,7 +22,7 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 
-fun Route.noticeRoutes(notices: NoticeService) {
+fun Route.noticeRoutes(notices: NoticeService, hasFirebase: Boolean) {
     authenticate(Constants.Security.AUTH_JWT_NAME) {
         route("/notifications") {
             // What is new since ?after=, for the devices that ask by themselves (Android)
@@ -31,8 +31,8 @@ fun Route.noticeRoutes(notices: NoticeService) {
                 val userId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@get
                 call.respond(notices.since(userId, call.request.queryParameters["after"]?.toLongOrNull(), lang))
             }
-            // With this the browser asks for its address
-            get("/key") { call.respond(PushKeyDto(PushKeys.get().publicKey)) }
+            // With this the browser asks for its address, and Android knows whether to ask Firebase for one
+            get("/key") { call.respond(PushKeyDto(PushKeys.get().publicKey, hasFirebase)) }
             put("/device") {
                 val lang = call.getLanguage()
                 val userId = call.getAuthenticatedUserIdOrRespond(lang) ?: return@put

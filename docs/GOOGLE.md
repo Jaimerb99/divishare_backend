@@ -14,7 +14,7 @@ El botón "Continuar con Google" de la app. **Mientras no pongas las dos claves,
    GOOGLE_CLIENT_ID=….apps.googleusercontent.com
    GOOGLE_CLIENT_SECRET=…
    ```
-5. En **Desarrollo de la marca**, pon la página principal `https://divishare.duckdns.org` y la política de privacidad `https://divishare.duckdns.org/privacidad`. En dominios autorizados, `divishare.duckdns.org`. Sin logotipo: obliga a pasar una revisión.
+5. En **Desarrollo de la marca**, pon la página principal `https://divishare.duckdns.org` y la política de privacidad `https://divishare.duckdns.org/legal/privacidad`. En dominios autorizados, `divishare.duckdns.org`. Sin logotipo: obliga a pasar una revisión.
 6. En **Público**, publica la app. Si se queda en pruebas, solo entran las cuentas que apuntes ahí a mano. Solo se piden el nombre, el correo y la foto.
 7. En el servidor: `docker compose up -d --no-deps api`.
 

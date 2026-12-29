@@ -172,6 +172,7 @@ database:
 | `PUBLIC_URL`            | No            | `https://divishare.duckdns.org` in production, `http://localhost:8080` otherwise | Public address of this server; Google returns to `PUBLIC_URL/users/google/back` |
 | `GOOGLE_CLIENT_ID`      | For Google    | -                                            | Web client of Google Cloud (see [docs/GOOGLE.md](docs/GOOGLE.md))      |
 | `GOOGLE_CLIENT_SECRET`  | For Google    | -                                            | Its secret. Without both, the app hides the button                     |
+| `FIREBASE_ACCOUNT`      | For Android   | -                                            | Key file of Firebase in base64 (see [docs/AVISOS.md](docs/AVISOS.md)). Without it Android asks every 15 minutes |
 | `CORS_ALLOWED_ORIGINS`  | For the web   | `http://localhost:8081` in development, none in production | Addresses of the web app, separated by commas            |
 | `STORE_URL`             | No            | -                                            | Page in Google Play, shown in the invitation links                     |
 | `TRUST_PROXY`           | No            | `true` in production                         | Reads the client address that Caddy sends, for the attempt limits      |

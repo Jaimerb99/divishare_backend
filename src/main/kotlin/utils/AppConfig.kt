@@ -45,6 +45,9 @@ object AppConfig {
     val googleClientId = env("GOOGLE_CLIENT_ID")
     val googleClientSecret = env("GOOGLE_CLIENT_SECRET")
 
+    // Telling the Android app at once (docs/AVISOS.md): the key file of Firebase in base64. Without it the app asks every so often
+    val firebaseAccount = env("FIREBASE_ACCOUNT")
+
     // Refuses sign-ups whose email domain has no mail server (turn off with CHECK_EMAIL_DOMAINS=false)
     val checkEmailDomains = env("CHECK_EMAIL_DOMAINS", "true") != "false"
 

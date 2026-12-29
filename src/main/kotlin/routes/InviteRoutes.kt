@@ -1,5 +1,6 @@
 package com.jrb.routes
 
+import com.jrb.services.HomePage
 import com.jrb.services.InvitePage
 import com.jrb.utils.AppConfig
 import com.jrb.utils.getLanguage
@@ -25,5 +26,12 @@ fun Route.inviteRoutes() {
         call.response.header(HttpHeaders.CacheControl, "no-store")
         val page = InvitePage.of(call.getLanguage(), code, AppConfig.corsAllowedOrigins.firstOrNull(), AppConfig.storeUrl.ifEmpty { null })
         call.respondText(page, ContentType.Text.Html)
+    }
+}
+
+fun Route.homeRoute() {
+    get("/") {
+        call.response.header("Content-Security-Policy", InvitePage.SECURITY_POLICY)
+        call.respondText(HomePage.of(call.getLanguage(), AppConfig.corsAllowedOrigins.firstOrNull(), AppConfig.storeUrl.ifEmpty { null }), ContentType.Text.Html)
     }
 }
