@@ -28,7 +28,7 @@ import org.jetbrains.exposed.sql.select
 import org.jetbrains.exposed.sql.update
 import java.util.UUID
 
-/** Sends the notices to the browsers. What happens in a burst is told together, once per group. */
+/** Sends the notices to the browsers and the phones. What happens in a burst is told together, once per group. */
 class NoticeDispatcher(private val channel: suspend () -> PushChannel) {
     private class Device(val id: String, val address: PushAddress, val language: AppLanguage)
     private class Batch(val userId: UUID, val groupId: UUID, val groupName: String, val notices: List<Pair<NoticeEvent, NoticeData>>)

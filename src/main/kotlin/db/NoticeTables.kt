@@ -2,7 +2,7 @@ package com.jrb.db
 
 import org.jetbrains.exposed.sql.Table
 
-/** Browsers that want to be told with the app closed (Web Push). Android asks by itself every so often and is not here. */
+/** Devices that want to be told with the app closed: browsers (Web Push) and Android phones (Firebase, "fcm:" and no keys). */
 object PushDevicesTable : Table("push_devices") {
     val deviceId = varchar("device_id", 128)
     val userId = reference("user_id", UsersTable.id)

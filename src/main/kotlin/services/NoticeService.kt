@@ -8,6 +8,7 @@ import com.jrb.db.factory.DatabaseFactory.dbQuery
 import com.jrb.models.NoticeDto
 import com.jrb.models.NoticesDto
 import com.jrb.models.RegisterPushRequest
+import com.jrb.notifications.FirebaseChannel
 import com.jrb.notifications.NoticeDispatcher
 import com.jrb.notifications.NoticeEvent
 import com.jrb.notifications.NoticeText
@@ -41,11 +42,10 @@ private const val REMINDER_EVERY_MS = 12 * 60 * 60 * 1000L
 
 class NoticeService(private val dispatcher: NoticeDispatcher, private val balances: BalanceService) {
 
-    /** The browser now belongs to whoever is signed in on it, and to nobody else. */
+    /** The browser or the phone now belongs to whoever is signed in on it, and to nobody else. */
     suspend fun register(userId: UUID, request: RegisterPushRequest, lang: AppLanguage) {
         val isValid = request.deviceId.isNotBlank() && request.deviceId.length <= MAX_DEVICE_ID && request.address.length <= MAX_ADDRESS &&
-            WebPushChannel.isAllowed(request.address) && runCatching { WebPushCrypto.publicKey(request.publicKey) }.isSuccess &&
-            WebPushCrypto.isValidSecret(request.authSecret)
+            (FirebaseChannel.isAddress(request.address) || isBrowser(request))
         if (!isValid) rejectBadRequest()
         dbQuery {
             // Also by address: a browser whose data was cleared comes back with another id and the same address
@@ -60,6 +60,9 @@ class NoticeService(private val dispatcher: NoticeDispatcher, private val balanc
             }
         }
     }
+
+    private fun isBrowser(request: RegisterPushRequest) = WebPushChannel.isAllowed(request.address) &&
+        runCatching { WebPushCrypto.publicKey(request.publicKey) }.isSuccess && WebPushCrypto.isValidSecret(request.authSecret)
 
     suspend fun forget(userId: UUID, device: String) {
         dbQuery { PushDevicesTable.deleteWhere { (PushDevicesTable.userId eq userId) and (deviceId eq device) } }

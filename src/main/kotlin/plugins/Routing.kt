@@ -10,9 +10,13 @@ import com.jrb.routes.activityLogRoutes
 import com.jrb.routes.currencyRoutes
 import com.jrb.routes.expenseRoutes
 import com.jrb.routes.groupRoutes
+import com.jrb.notifications.FirebaseAccount
+import com.jrb.notifications.FirebaseChannel
 import com.jrb.notifications.NoticeDispatcher
+import com.jrb.notifications.PushChannels
 import com.jrb.notifications.PushKeys
 import com.jrb.notifications.WebPushChannel
+import com.jrb.routes.homeRoute
 import com.jrb.routes.inviteRoutes
 import com.jrb.routes.legalRoutes
 import com.jrb.routes.noticeRoutes
@@ -31,6 +35,7 @@ import com.jrb.services.GroupService
 import com.jrb.services.MediaService
 import com.jrb.services.SettlementService
 import com.jrb.services.UserService
+import com.jrb.utils.AppConfig
 import com.jrb.utils.Constants
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.RequestRejectedException
@@ -54,7 +59,8 @@ fun Application.configureRouting(workersEnabled: Boolean) {
     val settlementService = SettlementService()
     val activityLogService = ActivityLogService()
     val mediaService = MediaService()
-    val dispatcher = NoticeDispatcher { WebPushChannel(PushKeys.get()) }
+    val firebase = FirebaseAccount.of(AppConfig.firebaseAccount)
+    val dispatcher = NoticeDispatcher { PushChannels(WebPushChannel(PushKeys.get()), firebase?.let { FirebaseChannel(it) }) }
     val notices = NoticeService(dispatcher, balanceService)
     val recurring = RecurringExpenseService()
     if (workersEnabled) {
@@ -134,10 +140,11 @@ fun Application.configureRouting(workersEnabled: Boolean) {
         activityLogRoutes(activityLogService)
         mediaRoutes(mediaService, userService, expenseService)
         liveRoutes()
-        noticeRoutes(notices)
+        noticeRoutes(notices, hasFirebase = firebase != null)
         recurringRoutes(recurring)
         inviteRoutes()
         legalRoutes()
+        homeRoute()
         get("/health") { call.respond(HttpStatusCode.OK, "OK") }
     }
 }
