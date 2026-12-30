@@ -5,8 +5,12 @@ import com.jrb.db.GroupMembersTable
 import com.jrb.models.CreateExpenseSplitRequest
 import com.jrb.models.ExpenseItem
 import com.jrb.models.PayerShare
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.select
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.round
@@ -110,7 +114,7 @@ object RequestValidation {
     // Every id must be an active member of the group. MUST run inside a DatabaseFactory.dbQuery { ... } block.
     fun ensureActiveMembers(groupId: UUID, memberIds: Collection<UUID>) {
         val distinctIds = memberIds.toSet()
-        val activeCount = GroupMembersTable.select {
+        val activeCount = GroupMembersTable.selectAll().where {
             (GroupMembersTable.groupId eq groupId) and
                     (GroupMembersTable.id inList distinctIds) and
                     GroupMembersTable.deletedAt.isNull()

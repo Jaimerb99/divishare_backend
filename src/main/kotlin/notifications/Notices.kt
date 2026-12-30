@@ -8,9 +8,12 @@ import com.jrb.utils.Constants
 import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.batchInsert
-import org.jetbrains.exposed.sql.select
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.batchInsert
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.util.UUID
 
 enum class NoticeEvent { EXPENSE, REPEATED, REPEAT_STOPPED, PAID, PAYMENT_NOTED, PAYMENT_TO_CONFIRM, PAYMENT_CONFIRMED, PAYMENT_REFUSED, WAIVED, JOINED, REMINDER }
@@ -93,13 +96,13 @@ object Notices {
     private class Member(val userId: UUID?, val name: String)
 
     private fun membersOf(groupId: UUID): Map<UUID, Member> = GroupMembersTable
-        .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
+        .selectAll().where { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
         .associate { it[GroupMembersTable.id] to Member(it[GroupMembersTable.userId], it[GroupMembersTable.name]) }
 
     private fun nameOf(members: Map<UUID, Member>, userId: UUID?): String =
         if (userId == null) "" else members.values.firstOrNull { it.userId == userId }?.name.orEmpty()
 
-    private fun currencyOf(groupId: UUID): String = GroupsTable.select { GroupsTable.id eq groupId }.single()[GroupsTable.currency]
+    private fun currencyOf(groupId: UUID): String = GroupsTable.selectAll().where { GroupsTable.id eq groupId }.single()[GroupsTable.currency]
 
     private fun write(userId: UUID, groupId: UUID, event: NoticeEvent, data: NoticeData) = write(groupId, event, listOf(userId to data))
 

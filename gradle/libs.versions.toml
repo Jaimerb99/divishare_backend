@@ -1,34 +1,37 @@
 [versions]
-ktor = "3.5.2"
-exposed = "0.45.0"
-kotlin = "2.3.21"
+ktor = "3.6.2"
+exposed = "1.6.2"
+kotlin = "2.5.0"
 logback = "1.5.37"
 postgresql = "42.7.13"
-hikaricp = "5.1.0"
-jbcrypt = "0.4"
-javax_mail = "1.6.2"
-cloudinary = "1.36.0"
-mockk = "1.14.6"
-testcontainers = "2.0.2"
+hikaricp = "7.0.2"
+bcrypt = "0.10.2"
+angus-mail = "2.0.5"
+cloudinary = "2.4.0"
+httpclient5 = "5.6.5"
+httpcore5 = "5.4.4"
+testcontainers = "2.0.3"
 
 [libraries]
 exposed-core = { module = "org.jetbrains.exposed:exposed-core", version.ref = "exposed" }
 exposed-jdbc = { module = "org.jetbrains.exposed:exposed-jdbc", version.ref = "exposed" }
-exposed-java-time = { module = "org.jetbrains.exposed:exposed-java-time", version.ref = "exposed" }
 hikaricp = { module = "com.zaxxer:HikariCP", version.ref = "hikaricp" }
 logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
 postgresql = { module = "org.postgresql:postgresql", version.ref = "postgresql" }
 ktor-server-status-pages = { module = "io.ktor:ktor-server-status-pages", version.ref = "ktor" }
-jbcrypt = { module = "org.mindrot:jbcrypt", version.ref = "jbcrypt" }
-javax_mail = { module = "com.sun.mail:javax.mail", version.ref = "javax_mail" }
-cloudinary = { module = "com.cloudinary:cloudinary-http44", version.ref = "cloudinary" }
+bcrypt = { module = "at.favre.lib:bcrypt", version.ref = "bcrypt" }
+angus-mail = { module = "org.eclipse.angus:angus-mail", version.ref = "angus-mail" }
+cloudinary = { module = "com.cloudinary:cloudinary-http5", version.ref = "cloudinary" }
+# Cloudinary asks for older ones, with known holes: these are only raised, see the constraints in build.gradle.kts
+hc-client = { module = "org.apache.httpcomponents.client5:httpclient5", version.ref = "httpclient5" }
+hc-core = { module = "org.apache.httpcomponents.core5:httpcore5", version.ref = "httpcore5" }
+hc-http2 = { module = "org.apache.httpcomponents.core5:httpcore5-h2", version.ref = "httpcore5" }
 
 # --- testing ---
 ktor-server-test-host = { module = "io.ktor:ktor-server-test-host", version.ref = "ktor" }
 ktor-client-content-negotiation = { module = "io.ktor:ktor-client-content-negotiation", version.ref = "ktor" }
 ktor-serialization-kotlinx-json = { module = "io.ktor:ktor-serialization-kotlinx-json", version.ref = "ktor" }
 kotlin-test-junit5 = { module = "org.jetbrains.kotlin:kotlin-test-junit5", version.ref = "kotlin" }
-mockk = { module = "io.mockk:mockk", version.ref = "mockk" }
 testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }
 
 [bundles]
@@ -37,7 +40,6 @@ testing = [
     "ktor-client-content-negotiation",
     "ktor-serialization-kotlinx-json",
     "kotlin-test-junit5",
-    "mockk",
     "testcontainers-postgresql",
 ]
 

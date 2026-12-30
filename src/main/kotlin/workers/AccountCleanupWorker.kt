@@ -12,13 +12,17 @@ import com.jrb.utils.AccountPolicy
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import kotlinx.coroutines.runBlocking
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.less
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.deleteWhere
-import org.jetbrains.exposed.sql.select
-import org.jetbrains.exposed.sql.transactions.transaction
-import org.jetbrains.exposed.sql.update
+import org.jetbrains.exposed.v1.core.notLike
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.lessEq
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.jetbrains.exposed.v1.jdbc.update
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -80,7 +84,7 @@ class AccountCleanupWorker(
         val alreadyAnonymized = "${Constants.User.DELETED_EMAIL_PREFIX}%${Constants.User.DELETED_EMAIL_DOMAIN}"
         val pending = transaction {
             UsersTable
-                .select {
+                .selectAll().where {
                     (UsersTable.deletedAt lessEq AccountPolicy.graceCutoff(now)) and
                             (UsersTable.email notLike alreadyAnonymized)
                 }
@@ -131,7 +135,7 @@ class AccountCleanupWorker(
         // The members stay in their groups (balances and history are kept) but lose the person's name.
         // The groups are touched too, because clients sync groups incrementally through updatedAt.
         val groupIds = GroupMembersTable
-            .select { GroupMembersTable.userId eq userId }
+            .selectAll().where { GroupMembersTable.userId eq userId }
             .map { it[GroupMembersTable.groupId] }
             .distinct()
 

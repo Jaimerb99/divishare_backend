@@ -12,10 +12,11 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.ApplicationTestBuilder
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import org.jetbrains.exposed.sql.select
-import org.jetbrains.exposed.sql.selectAll
-import org.jetbrains.exposed.sql.transactions.transaction
-import org.jetbrains.exposed.sql.update
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.jetbrains.exposed.v1.jdbc.update
 
 // Sign-up in two steps: the code is written straight into the database so no email is ever sent
 class EmailVerificationTest {
@@ -44,10 +45,10 @@ class EmailVerificationTest {
 
     private fun pendingCount(): Long = transaction { PendingRegistrationsTable.selectAll().count() }
 
-    private fun userCount(): Long = transaction { UsersTable.select { UsersTable.email eq email }.count() }
+    private fun userCount(): Long = transaction { UsersTable.selectAll().where { UsersTable.email eq email }.count() }
 
     private fun attempts(): Int = transaction {
-        PendingRegistrationsTable.select { PendingRegistrationsTable.email eq email }.single()[PendingRegistrationsTable.attempts]
+        PendingRegistrationsTable.selectAll().where { PendingRegistrationsTable.email eq email }.single()[PendingRegistrationsTable.attempts]
     }
 
     @Test
@@ -73,7 +74,7 @@ class EmailVerificationTest {
         api(HttpMethod.Post, "/users/register-code", body = Fixtures.registerBody("New User", email, password, "+34600111222", "1990-05-17"))
         setPin()
         assertEquals(HttpStatusCode.Created, confirm().status)
-        val row = transaction { UsersTable.select { UsersTable.email eq email }.single() }
+        val row = transaction { UsersTable.selectAll().where { UsersTable.email eq email }.single() }
         assertEquals("+34600111222", row[UsersTable.phone])
         assertEquals("1990-05-17", row[UsersTable.birthDate])
     }

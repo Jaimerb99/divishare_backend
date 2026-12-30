@@ -1,10 +1,11 @@
 package com.jrb.db
 
-import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.java.javaUUID
 
 /** An expense that is added again by itself: rent, electricity... Its [id] is the one of the first expense. */
 object RecurringExpensesTable : Table("recurring_expenses") {
-    val id = uuid("id")
+    val id = javaUUID("id")
     val groupId = reference("group_id", GroupsTable.id)
     val paidById = reference("paid_by_id", GroupMembersTable.id)
     val createdById = reference("created_by_id", UsersTable.id)

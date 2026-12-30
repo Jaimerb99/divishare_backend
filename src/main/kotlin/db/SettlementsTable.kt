@@ -1,9 +1,10 @@
 package com.jrb.db
 
-import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.java.javaUUID
 
 object SettlementsTable : Table("settlements") {
-    val id = uuid("id").autoGenerate()
+    val id = javaUUID("id").autoGenerate()
 
     // Relationships
     val groupId = reference("group_id", GroupsTable.id)

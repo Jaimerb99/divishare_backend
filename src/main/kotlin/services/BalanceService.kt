@@ -10,8 +10,11 @@ import com.jrb.utils.Constants
 import com.jrb.utils.SecurityUtils
 import com.jrb.utils.rejectNotFound
 import com.jrb.utils.rethrowIfExpected
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.select
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.util.UUID
 
 class BalanceService {
@@ -24,7 +27,7 @@ class BalanceService {
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
 
                 val group = GroupsTable
-                    .select { (GroupsTable.id eq targetGroupId) and GroupsTable.deletedAt.isNull() }
+                    .selectAll().where { (GroupsTable.id eq targetGroupId) and GroupsTable.deletedAt.isNull() }
                     .singleOrNull() ?: rejectNotFound(Constants.Messages.GROUP_NOT_FOUND)
 
                 val expenses = GroupLedger.expensesOf(targetGroupId).map { it.entry }

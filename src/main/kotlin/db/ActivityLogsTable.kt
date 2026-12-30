@@ -1,9 +1,10 @@
 package com.jrb.db
 
-import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.java.javaUUID
 
 object ActivityLogsTable : Table("activity_logs") {
-    val id = uuid("id").autoGenerate()
+    val id = javaUUID("id").autoGenerate()
 
     // Relationships
     val groupId = reference("group_id", GroupsTable.id)
@@ -15,7 +16,7 @@ object ActivityLogsTable : Table("activity_logs") {
     val entityType = varchar("entity_type", 50)
 
     // The UUID of the specific expense, settlement, or member
-    val entityId = uuid("entity_id")
+    val entityId = javaUUID("entity_id")
 
     // The action performed: "CREATE", "UPDATE", "DELETE", "JOIN"
     val action = varchar("action", 50)

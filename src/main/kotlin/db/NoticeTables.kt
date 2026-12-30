@@ -1,6 +1,6 @@
 package com.jrb.db
 
-import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.v1.core.Table
 
 /** Devices that want to be told with the app closed: browsers (Web Push) and Android phones (Firebase, "fcm:" and no keys). */
 object PushDevicesTable : Table("push_devices") {

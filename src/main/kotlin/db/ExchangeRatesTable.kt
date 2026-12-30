@@ -1,6 +1,6 @@
 package com.jrb.db
 
-import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.v1.core.Table
 
 object ExchangeRatesTable : Table("exchange_rates") {
     val currencyCode = varchar("currency_code", 3)

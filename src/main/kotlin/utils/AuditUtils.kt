@@ -4,7 +4,7 @@ import com.jrb.db.ActivityLogsTable
 import com.jrb.models.ChangeDto
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.sql.insert
+import org.jetbrains.exposed.v1.jdbc.insert
 import java.util.UUID
 
 object AuditUtils {

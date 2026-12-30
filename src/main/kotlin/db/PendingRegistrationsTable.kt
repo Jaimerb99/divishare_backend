@@ -1,6 +1,6 @@
 package com.jrb.db
 
-import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.v1.core.Table
 
 // Sign-ups waiting for the code sent to their email. The account only exists once the code is entered,
 // so nobody can create an account in the name of an address they do not own.

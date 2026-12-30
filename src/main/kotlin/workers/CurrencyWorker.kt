@@ -5,9 +5,9 @@ import com.jrb.models.ExternalApiRatesResponse
 import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.sql.batchInsert
-import org.jetbrains.exposed.sql.deleteAll
-import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.v1.jdbc.batchInsert
+import org.jetbrains.exposed.v1.jdbc.deleteAll
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest

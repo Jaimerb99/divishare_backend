@@ -19,13 +19,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
-import org.jetbrains.exposed.sql.SortOrder
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.less
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.deleteWhere
-import org.jetbrains.exposed.sql.select
-import org.jetbrains.exposed.sql.update
+import org.jetbrains.exposed.v1.core.greater
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
 import java.util.UUID
 
 /** Sends the notices to the browsers and the phones. What happens in a burst is told together, once per group. */
@@ -65,7 +69,7 @@ class NoticeDispatcher(private val channel: suspend () -> PushChannel) {
                 NoticesTable.deleteWhere { createdAt less now - KEEP_MS }
                 lastCleanAt = now
             }
-            val rows = (NoticesTable innerJoin GroupsTable).select { NoticesTable.pushed eq false }.orderBy(NoticesTable.id to SortOrder.ASC).limit(MAX_AT_ONCE).toList()
+            val rows = (NoticesTable innerJoin GroupsTable).selectAll().where { NoticesTable.pushed eq false }.orderBy(NoticesTable.id to SortOrder.ASC).limit(MAX_AT_ONCE).toList()
             if (rows.isNotEmpty()) NoticesTable.update({ NoticesTable.id inList rows.map { it[NoticesTable.id] } }) { it[pushed] = true }
             rows.groupBy { it[NoticesTable.userId] to it[NoticesTable.groupId] }.map { (whom, notices) ->
                 Batch(whom.first, whom.second, notices.first()[GroupsTable.name], notices.map { NoticeEvent.valueOf(it[NoticesTable.event]) to Notices.read(it[NoticesTable.data]) })
@@ -96,11 +100,11 @@ class NoticeDispatcher(private val channel: suspend () -> PushChannel) {
 
     // Only where there is still a session: somebody who signed out or lost the phone is not told any more
     private fun devicesOf(user: UUID): List<Device> {
-        val email = UsersTable.select { (UsersTable.id eq user) and (UsersTable.isActive eq true) and UsersTable.deletedAt.isNull() }
+        val email = UsersTable.selectAll().where { (UsersTable.id eq user) and (UsersTable.isActive eq true) and UsersTable.deletedAt.isNull() }
             .singleOrNull()?.get(UsersTable.email) ?: return emptyList()
-        val signedIn = RefreshTokensTable.select { (RefreshTokensTable.email eq email) and (RefreshTokensTable.expiresAt greater System.currentTimeMillis()) }
+        val signedIn = RefreshTokensTable.selectAll().where { (RefreshTokensTable.email eq email) and (RefreshTokensTable.expiresAt greater System.currentTimeMillis()) }
             .mapTo(mutableSetOf()) { it[RefreshTokensTable.deviceId] }
-        return PushDevicesTable.select { PushDevicesTable.userId eq user }.filter { it[PushDevicesTable.deviceId] in signedIn }.map {
+        return PushDevicesTable.selectAll().where { PushDevicesTable.userId eq user }.filter { it[PushDevicesTable.deviceId] in signedIn }.map {
             Device(
                 it[PushDevicesTable.deviceId],
                 PushAddress(it[PushDevicesTable.address], it[PushDevicesTable.publicKey], it[PushDevicesTable.authSecret]),

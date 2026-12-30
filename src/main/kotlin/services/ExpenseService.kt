@@ -1,9 +1,9 @@
 package com.jrb.services
 
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.isNotNull
-import org.jetbrains.exposed.sql.or
-import org.jetbrains.exposed.sql.ResultRow
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNotNull
+import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.core.ResultRow
 import com.jrb.models.PayerShare
 import com.jrb.models.ChangeDto
 import com.jrb.db.GroupMembersTable
@@ -28,15 +28,16 @@ import com.jrb.utils.rejectConflict
 import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.SecurityUtils
-import org.jetbrains.exposed.sql.SortOrder
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.greaterEq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.isNull
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.batchInsert
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.select
-import org.jetbrains.exposed.sql.update
+import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greaterEq
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.batchInsert
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
 import java.util.UUID
 
 // Enough to bring back what was deleted by mistake
@@ -67,7 +68,7 @@ class ExpenseService {
                 RequestValidation.ensureActiveMembers(targetGroupId, owedByIds + payerId + request.payers.map { it.memberId.toUuidOrReject() })
 
                 // Verify if the expense ID already exists
-                val exists = ExpensesTable.select { ExpensesTable.id eq newExpenseId }.count() > 0
+                val exists = ExpensesTable.selectAll().where { ExpensesTable.id eq newExpenseId }.count() > 0
                 if (exists) {
                     throw DuplicateEntityException(DuplicateErrorCode.EXPENSE_ID_ALREADY_EXISTS)
                 }
@@ -152,17 +153,17 @@ class ExpenseService {
                     condition
                 }
 
-                val expensesRows = ExpensesTable.select { buildCondition() }
+                val expensesRows = ExpensesTable.selectAll().where { buildCondition() }
                     .orderBy(ExpensesTable.createdAt to SortOrder.DESC, ExpensesTable.id to SortOrder.ASC)
-                    .limit(n = limit, offset = offset)
+                    .limit(limit).offset(offset)
                     // Read once: a query is asked again every time it is gone through
                     .toList()
 
-                val (totalItems, totalPages) = pagesOf(page, limit, expensesRows.size) { ExpensesTable.select { buildCondition() }.count() }
+                val (totalItems, totalPages) = pagesOf(page, limit, expensesRows.size) { ExpensesTable.selectAll().where { buildCondition() }.count() }
 
                 val expenseIds = expensesRows.map { it[ExpensesTable.id] }
 
-                val allSplitsRows = ExpenseSplitsTable.select {
+                val allSplitsRows = ExpenseSplitsTable.selectAll().where {
                     var splitCondition = (ExpenseSplitsTable.expenseId inList expenseIds) and (ExpenseSplitsTable.updatedAt greaterEq since)
                     if (!includeDeleted) {
                         splitCondition = splitCondition and ExpenseSplitsTable.deletedAt.isNull()
@@ -214,7 +215,7 @@ class ExpenseService {
             dbQuery {
                 // Locked: two people changing or deleting it at once would each work on what it was before the other
                 lockGroupOf(targetExpenseId)
-                val expenseRow = ExpensesTable.select {
+                val expenseRow = ExpensesTable.selectAll().where {
                     (ExpensesTable.id eq targetExpenseId) and ExpensesTable.deletedAt.isNull()
                 }.forUpdate().singleOrNull()
 
@@ -323,7 +324,7 @@ class ExpenseService {
     /** Sets the address of the uploaded receipt; the expense is touched so the other devices pick the change up. */
     suspend fun setReceiptUrl(userId: UUID, expenseId: UUID, url: String) {
         dbQuery {
-            val row = ExpensesTable.select { (ExpensesTable.id eq expenseId) and ExpensesTable.deletedAt.isNull() }
+            val row = ExpensesTable.selectAll().where { (ExpensesTable.id eq expenseId) and ExpensesTable.deletedAt.isNull() }
                 .singleOrNull() ?: return@dbQuery
             val now = System.currentTimeMillis()
             ExpensesTable.update({ ExpensesTable.id eq expenseId }) {
@@ -347,7 +348,7 @@ class ExpenseService {
             dbQuery {
                 // Locked: two people changing or deleting it at once would each work on what it was before the other
                 lockGroupOf(targetExpenseId)
-                val expenseRow = ExpensesTable.select {
+                val expenseRow = ExpensesTable.selectAll().where {
                     (ExpensesTable.id eq targetExpenseId) and ExpensesTable.deletedAt.isNull()
                 }.forUpdate().singleOrNull()
 
@@ -435,7 +436,7 @@ class ExpenseService {
     /** The last ones deleted or taken off the list for being paid, so they can be brought back. */
     suspend fun deletedOf(userId: UUID, groupId: UUID): List<ExpenseDto> = dbQuery {
         SecurityUtils.ensureUserIsGroupMember(userId, groupId, tag)
-        ExpensesTable.select { (ExpensesTable.groupId eq groupId) and (ExpensesTable.deletedAt.isNotNull() or ExpensesTable.archivedAt.isNotNull()) }
+        ExpensesTable.selectAll().where { (ExpensesTable.groupId eq groupId) and (ExpensesTable.deletedAt.isNotNull() or ExpensesTable.archivedAt.isNotNull()) }
             .orderBy(ExpensesTable.updatedAt to SortOrder.DESC, ExpensesTable.id to SortOrder.ASC)
             .limit(DELETED_SHOWN)
             .toList()
@@ -450,7 +451,7 @@ class ExpenseService {
     // Those it had when it was deleted: the ones of before each edit are deleted too, earlier. MUST be called inside a dbQuery block
     private fun lastSharesOf(rows: List<ResultRow>): Map<UUID, List<ResultRow>> {
         val deletedAt = rows.associate { it[ExpensesTable.id] to it[ExpensesTable.deletedAt] }
-        return ExpenseSplitsTable.select { ExpenseSplitsTable.expenseId inList deletedAt.keys }
+        return ExpenseSplitsTable.selectAll().where { ExpenseSplitsTable.expenseId inList deletedAt.keys }
             .filter { it[ExpenseSplitsTable.deletedAt] == deletedAt[it[ExpenseSplitsTable.expenseId]] }
             .groupBy { it[ExpenseSplitsTable.expenseId] }
     }
@@ -475,7 +476,7 @@ class ExpenseService {
     /** Back in the list and in the balances, as it was. Asking for one that is already there does nothing. */
     suspend fun restore(userId: UUID, expenseId: UUID) = dbQuery {
         lockGroupOf(expenseId)
-        val row = ExpensesTable.select { ExpensesTable.id eq expenseId }.forUpdate().singleOrNull() ?: rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
+        val row = ExpensesTable.selectAll().where { ExpensesTable.id eq expenseId }.forUpdate().singleOrNull() ?: rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
         val groupId = row[ExpensesTable.groupId]
         SecurityUtils.ensureUserIsGroupMember(userId, groupId, tag)
         val deletedAt = row[ExpensesTable.deletedAt]
@@ -516,10 +517,10 @@ class ExpenseService {
         val newPaid = paid(payerId, request.amount, newPayers)
         val isAmountSame = BalanceCalculator.toCents(before[ExpensesTable.amount]) == BalanceCalculator.toCents(request.amount)
         val hasOtherPayers = oldPaid.keys != newPaid.keys || (isAmountSame && oldPaid != newPaid)
-        val names = if (!hasOtherPayers) emptyMap() else GroupMembersTable.slice(GroupMembersTable.id, GroupMembersTable.name)
-            .select { GroupMembersTable.id inList (oldPaid.keys + newPaid.keys) }.associate { it[GroupMembersTable.id] to it[GroupMembersTable.name] }
+        val names = if (!hasOtherPayers) emptyMap() else GroupMembersTable.select(GroupMembersTable.id, GroupMembersTable.name)
+            .where { GroupMembersTable.id inList (oldPaid.keys + newPaid.keys) }.associate { it[GroupMembersTable.id] to it[GroupMembersTable.name] }
         fun namesOf(paid: Map<UUID, Long>) = paid.keys.joinToString(", ") { names[it].orEmpty() }
-        val oldShares = ExpenseSplitsTable.select { (ExpenseSplitsTable.expenseId eq id) and ExpenseSplitsTable.deletedAt.isNull() }
+        val oldShares = ExpenseSplitsTable.selectAll().where { (ExpenseSplitsTable.expenseId eq id) and ExpenseSplitsTable.deletedAt.isNull() }
             .associate { it[ExpenseSplitsTable.owedById] to BalanceCalculator.toCents(it[ExpenseSplitsTable.amount]) }
         val newShares = request.splits.associate { UUID.fromString(it.owedById) to BalanceCalculator.toCents(it.amount) }
         // With another amount the shares always change: it is only worth saying when it is among other people
@@ -536,7 +537,7 @@ class ExpenseService {
 
     // MUST be called inside a dbQuery block
     private fun lockGroupOf(expenseId: UUID) {
-        ExpensesTable.slice(ExpensesTable.groupId).select { ExpensesTable.id eq expenseId }.singleOrNull()?.let { SettledAccounts.lock(it[ExpensesTable.groupId]) }
+        ExpensesTable.select(ExpensesTable.groupId).where { ExpensesTable.id eq expenseId }.singleOrNull()?.let { SettledAccounts.lock(it[ExpensesTable.groupId]) }
     }
 
     // What was closed is paid, and its payments say nothing about the rest. MUST be called inside a dbQuery block
@@ -557,8 +558,8 @@ class ExpenseService {
     ): List<ExpenseSplitDto> {
         // An edit whose answer was lost arrives again with the same shares: they are brought back instead of repeated,
         // or it would fail for ever and hold up everything the device has to send
-        val existing = ExpenseSplitsTable.slice(ExpenseSplitsTable.id, ExpenseSplitsTable.expenseId)
-            .select { ExpenseSplitsTable.id inList splitRequests.map { it.id.toUuidOrReject() } }
+        val existing = ExpenseSplitsTable.select(ExpenseSplitsTable.id, ExpenseSplitsTable.expenseId)
+            .where { ExpenseSplitsTable.id inList splitRequests.map { it.id.toUuidOrReject() } }
             .associate { it[ExpenseSplitsTable.id] to it[ExpenseSplitsTable.expenseId] }
         if (existing.values.any { it != expenseId }) throw DuplicateEntityException(DuplicateErrorCode.SPLIT_ID_ALREADY_EXISTS)
 

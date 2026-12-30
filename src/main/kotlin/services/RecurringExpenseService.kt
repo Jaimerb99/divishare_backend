@@ -21,13 +21,17 @@ import com.jrb.utils.rejectNotFound
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.sql.ResultRow
-import org.jetbrains.exposed.sql.SortOrder
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.select
-import org.jetbrains.exposed.sql.update
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.lessEq
+import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
@@ -38,7 +42,7 @@ class RecurringExpenseService {
 
     suspend fun ofGroup(userId: UUID, groupId: UUID): List<RecurringExpenseDto> = dbQuery {
         SecurityUtils.ensureUserIsGroupMember(userId, groupId, tag)
-        RecurringExpensesTable.select { (RecurringExpensesTable.groupId eq groupId) and RecurringExpensesTable.stoppedAt.isNull() }
+        RecurringExpensesTable.selectAll().where { (RecurringExpensesTable.groupId eq groupId) and RecurringExpensesTable.stoppedAt.isNull() }
             .orderBy(RecurringExpensesTable.nextAt to SortOrder.ASC, RecurringExpensesTable.id to SortOrder.ASC)
             .map {
                 RecurringExpenseDto(
@@ -55,7 +59,7 @@ class RecurringExpenseService {
 
     /** It is not repeated any more; the expenses already added stay. */
     suspend fun stop(userId: UUID, id: UUID) = dbQuery {
-        val row = RecurringExpensesTable.select { RecurringExpensesTable.id eq id }.singleOrNull() ?: rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
+        val row = RecurringExpensesTable.selectAll().where { RecurringExpensesTable.id eq id }.singleOrNull() ?: rejectNotFound(Constants.Messages.EXPENSE_NOT_FOUND)
         SecurityUtils.ensureUserIsGroupMember(userId, row[RecurringExpensesTable.groupId], tag)
         stop(row, System.currentTimeMillis())
     }
@@ -69,7 +73,7 @@ class RecurringExpenseService {
     /** Adds the expenses whose day has come. One that fails does not stop the others. */
     suspend fun addDue(now: Long = System.currentTimeMillis()) {
         val due = dbQuery {
-            RecurringExpensesTable.select { RecurringExpensesTable.stoppedAt.isNull() and (RecurringExpensesTable.nextAt lessEq now) }
+            RecurringExpensesTable.selectAll().where { RecurringExpensesTable.stoppedAt.isNull() and (RecurringExpensesTable.nextAt lessEq now) }
                 .map { it[RecurringExpensesTable.id] }
         }
         due.forEach { id ->
@@ -86,16 +90,16 @@ class RecurringExpenseService {
 
     // False when there is nothing left to add
     private fun addNext(id: UUID, now: Long): Boolean {
-        val row = RecurringExpensesTable.select { RecurringExpensesTable.id eq id }.forUpdate().single()
+        val row = RecurringExpensesTable.selectAll().where { RecurringExpensesTable.id eq id }.forUpdate().single()
         if (row[RecurringExpensesTable.stoppedAt] != null || row[RecurringExpensesTable.nextAt] > now) return false
         val groupId = row[RecurringExpensesTable.groupId]
         val payer = row[RecurringExpensesTable.paidById]
         val shares = json.decodeFromString(ListSerializer(RecurringShare.serializer()), row[RecurringExpensesTable.shares])
         val payers = ExpenseDetails.readPayers(row[RecurringExpensesTable.payers])
         val people = (shares.map { it.memberId } + payers.map { it.memberId }).mapTo(mutableSetOf(payer)) { UUID.fromString(it) }
-        val isGroupAlive = GroupsTable.select { (GroupsTable.id eq groupId) and GroupsTable.deletedAt.isNull() }.count() > 0
+        val isGroupAlive = GroupsTable.selectAll().where { (GroupsTable.id eq groupId) and GroupsTable.deletedAt.isNull() }.count() > 0
         // Whoever has left does not go on paying the rent: it is stopped and somebody has to share it out again
-        val present = GroupMembersTable.select {
+        val present = GroupMembersTable.selectAll().where {
             (GroupMembersTable.id inList people) and GroupMembersTable.deletedAt.isNull() and GroupMembersTable.leftAt.isNull() and (GroupMembersTable.accountDeleted eq false)
         }.count()
         if (!isGroupAlive || present != people.size.toLong()) {
