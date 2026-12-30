@@ -24,8 +24,9 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # Only for Caddy, that is in this same server: from outside everything comes in through https
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
 volumes:
   pgdata:
