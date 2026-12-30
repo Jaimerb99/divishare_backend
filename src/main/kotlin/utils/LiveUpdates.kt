@@ -9,10 +9,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.isNull
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.select
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -69,7 +70,7 @@ object LiveUpdates {
             try {
                 dbQuery {
                     GroupMembersTable
-                        .select { (GroupMembersTable.userId eq userId) and GroupMembersTable.deletedAt.isNull() }
+                        .selectAll().where { (GroupMembersTable.userId eq userId) and GroupMembersTable.deletedAt.isNull() }
                         .map { it[GroupMembersTable.groupId] }
                         .distinct()
                 }.forEach(::groupChanged)
@@ -83,7 +84,7 @@ object LiveUpdates {
         try {
             val members = dbQuery {
                 GroupMembersTable
-                    .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
+                    .selectAll().where { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
                     .mapNotNull { it[GroupMembersTable.userId] }
             }
             send(members, groupId)

@@ -1,9 +1,10 @@
 package com.jrb.db
 
-import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.java.javaUUID
 
 object GroupMembersTable : Table("group_members") {
-    val id = uuid("id").autoGenerate()
+    val id = javaUUID("id").autoGenerate()
     val groupId = reference("group_id", GroupsTable.id)
 
     // Nullable to support "ghost users" (unregistered participants)

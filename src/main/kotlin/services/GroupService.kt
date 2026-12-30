@@ -30,16 +30,22 @@ import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.SecurityUtils
 import com.jrb.utils.rejectBadRequest
-import org.jetbrains.exposed.sql.ResultRow
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.count
-import org.jetbrains.exposed.sql.deleteWhere
-import org.jetbrains.exposed.sql.max
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.select
-import org.jetbrains.exposed.sql.update
+import org.jetbrains.exposed.v1.core.greaterEq
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNotNull
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.plus
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.count
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.core.max
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -56,7 +62,7 @@ class GroupService {
                 val newGroupId = request.id.toUuidOrReject()
 
                 // Verify if group ID already exists
-                val exists = GroupsTable.select { GroupsTable.id eq newGroupId }.count() > 0
+                val exists = GroupsTable.selectAll().where { GroupsTable.id eq newGroupId }.count() > 0
                 if (exists) {
                     throw DuplicateEntityException(DuplicateErrorCode.GROUP_ID_ALREADY_EXISTS)
                 }
@@ -72,7 +78,7 @@ class GroupService {
                 }
 
                 val creatorName = UsersTable
-                    .select { UsersTable.id eq authenticatedUserId }
+                    .selectAll().where { UsersTable.id eq authenticatedUserId }
                     .single()[UsersTable.name]
                 val ownEntry = request.initialMembers.firstOrNull { it.userId == authenticatedUserId.toString() }
                 val creator = CreateMemberRequest(
@@ -138,7 +144,7 @@ class GroupService {
         return try {
             dbQuery {
                 val userGroupIds = GroupMembersTable
-                    .select {
+                    .selectAll().where {
                         var condition = (GroupMembersTable.userId eq authenticatedUserId)
                         if (!includeDeleted) {
                             condition = condition and GroupMembersTable.deletedAt.isNull()
@@ -153,7 +159,7 @@ class GroupService {
                 }
 
                 val groupsRows = GroupsTable
-                    .select {
+                    .selectAll().where {
                         var condition = (GroupsTable.id inList userGroupIds) and (GroupsTable.updatedAt greaterEq since)
                         if (!includeDeleted) {
                             condition = condition and GroupsTable.deletedAt.isNull()
@@ -162,7 +168,7 @@ class GroupService {
                     }
 
                 val allMembersRows = GroupMembersTable
-                    .select {
+                    .selectAll().where {
                         var condition = (GroupMembersTable.groupId inList userGroupIds) and (GroupMembersTable.updatedAt greaterEq since)
                         if (!includeDeleted) {
                             condition = condition and GroupMembersTable.deletedAt.isNull()
@@ -233,8 +239,8 @@ class GroupService {
 
     // The part of whoever comes in: with 60 and 40, a 1 would be nothing. MUST be called inside a dbQuery block
     private fun smallestWeight(groupId: UUID): Double = GroupMembersTable
-        .slice(GroupMembersTable.weight)
-        .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() and GroupMembersTable.leftAt.isNull() }
+        .select(GroupMembersTable.weight)
+        .where { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() and GroupMembersTable.leftAt.isNull() }
         .map { it[GroupMembersTable.weight] }.filter { it > 0 }.minOrNull() ?: 1.0
 
     private fun requireSensibleWeight(weight: Double) {
@@ -292,7 +298,7 @@ class GroupService {
                     // Check if the registered user is already a member of the group
                     if (memberReq.userId != null) {
                         val userUuid = memberReq.userId.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
-                        val userAlreadyInGroup = GroupMembersTable.select {
+                        val userAlreadyInGroup = GroupMembersTable.selectAll().where {
                             (GroupMembersTable.groupId eq targetGroupId) and
                                     (GroupMembersTable.userId eq userUuid) and
                                     GroupMembersTable.deletedAt.isNull()
@@ -336,9 +342,9 @@ class GroupService {
             dbQuery {
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
                 // Only who created the group sends people away, and never themself: leaving is another action
-                val creatorId = GroupsTable.select { GroupsTable.id eq targetGroupId }.single()[GroupsTable.createdById]
+                val creatorId = GroupsTable.selectAll().where { GroupsTable.id eq targetGroupId }.single()[GroupsTable.createdById]
                 if (creatorId != authenticatedUserId) throw SecurityException(Constants.Messages.UNAUTHORIZED_ACCESS)
-                val memberRow = GroupMembersTable.select {
+                val memberRow = GroupMembersTable.selectAll().where {
                     (GroupMembersTable.id eq memberIdToRemove) and (GroupMembersTable.groupId eq targetGroupId) and
                             GroupMembersTable.deletedAt.isNull()
                 }.singleOrNull() ?: rejectNotFound(Constants.Messages.MEMBER_NOT_FOUND)
@@ -386,13 +392,13 @@ class GroupService {
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
                 val now = System.currentTimeMillis()
 
-                val registeredMembers = GroupMembersTable.select {
+                val registeredMembers = GroupMembersTable.selectAll().where {
                     (GroupMembersTable.groupId eq targetGroupId) and
                             GroupMembersTable.userId.isNotNull() and
                             GroupMembersTable.deletedAt.isNull()
                 }.count()
 
-                val memberId = GroupMembersTable.select {
+                val memberId = GroupMembersTable.selectAll().where {
                     (GroupMembersTable.groupId eq targetGroupId) and
                             (GroupMembersTable.userId eq authenticatedUserId) and
                             GroupMembersTable.deletedAt.isNull()
@@ -449,7 +455,7 @@ class GroupService {
                 GroupInvitationsTable.deleteWhere { GroupInvitationsTable.groupId eq targetGroupId }
 
                 var code = generateInvitationCode()
-                while (GroupInvitationsTable.select { GroupInvitationsTable.code eq code }.count() > 0) {
+                while (GroupInvitationsTable.selectAll().where { GroupInvitationsTable.code eq code }.count() > 0) {
                     code = generateInvitationCode()
                 }
 
@@ -478,7 +484,7 @@ class GroupService {
                 SecurityUtils.ensureUserIsGroupMember(authenticatedUserId, targetGroupId, tag)
 
                 val invitation = GroupInvitationsTable
-                    .select {
+                    .selectAll().where {
                         (GroupInvitationsTable.groupId eq targetGroupId) and
                                 (GroupInvitationsTable.expiresAt greaterEq System.currentTimeMillis())
                     }
@@ -503,9 +509,9 @@ class GroupService {
         return try {
             dbQuery {
                 val groupId = requireLiveInvitation(rawCode, System.currentTimeMillis())[GroupInvitationsTable.groupId]
-                val group = GroupsTable.select { GroupsTable.id eq groupId }.single()
+                val group = GroupsTable.selectAll().where { GroupsTable.id eq groupId }.single()
                 val members = GroupMembersTable
-                    .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
+                    .selectAll().where { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
                     .toList()
 
                 InvitationPreviewDto(
@@ -532,7 +538,7 @@ class GroupService {
                 val invitation = requireLiveInvitation(request.code, now)
                 val targetGroupId = invitation[GroupInvitationsTable.groupId]
 
-                val alreadyMember = GroupMembersTable.select {
+                val alreadyMember = GroupMembersTable.selectAll().where {
                     (GroupMembersTable.groupId eq targetGroupId) and
                             (GroupMembersTable.userId eq authenticatedUserId) and
                             GroupMembersTable.deletedAt.isNull()
@@ -553,7 +559,7 @@ class GroupService {
                     rejectNotFound(Constants.Messages.INVITATION_NOT_FOUND)
                 }
 
-                val userName = UsersTable.select { UsersTable.id eq authenticatedUserId }.single()[UsersTable.name]
+                val userName = UsersTable.selectAll().where { UsersTable.id eq authenticatedUserId }.single()[UsersTable.name]
                 val memberId = if (request.claimMemberId != null) {
                     claimGhostMember(targetGroupId, request.claimMemberId, authenticatedUserId, userName, now)
                 } else {
@@ -592,7 +598,7 @@ class GroupService {
     private fun requireLiveInvitation(rawCode: String, now: Long): ResultRow {
         val code = normalizeInvitationCode(rawCode)
         val invitation = GroupInvitationsTable
-            .select {
+            .selectAll().where {
                 (GroupInvitationsTable.code eq code) and
                         (GroupInvitationsTable.expiresAt greaterEq now) and
                         (GroupInvitationsTable.uses less GroupInvitationsTable.maxUses)
@@ -600,7 +606,7 @@ class GroupService {
             .singleOrNull() ?: rejectNotFound(Constants.Messages.INVITATION_NOT_FOUND)
 
         val groupIsActive = GroupsTable
-            .select { (GroupsTable.id eq invitation[GroupInvitationsTable.groupId]) and GroupsTable.deletedAt.isNull() }
+            .selectAll().where { (GroupsTable.id eq invitation[GroupInvitationsTable.groupId]) and GroupsTable.deletedAt.isNull() }
             .count() > 0
         if (!groupIsActive) {
             rejectNotFound(Constants.Messages.INVITATION_NOT_FOUND)
@@ -613,7 +619,7 @@ class GroupService {
     private fun claimGhostMember(groupId: UUID, rawMemberId: String, claimingUserId: UUID, accountName: String, now: Long): UUID {
         val memberId = rawMemberId.toUuidOrReject(Constants.Messages.ERROR_BAD_REQUEST)
 
-        val ghost = GroupMembersTable.select {
+        val ghost = GroupMembersTable.selectAll().where {
             (GroupMembersTable.id eq memberId) and
                     (GroupMembersTable.groupId eq groupId) and
                     GroupMembersTable.userId.isNull() and
@@ -668,18 +674,18 @@ class GroupService {
     private fun revisionsOf(groupIds: List<UUID>): Map<UUID, String> {
         val lines = ActivityLogsTable.id.count()
         val latest = ActivityLogsTable.createdAt.max()
-        return ActivityLogsTable.slice(ActivityLogsTable.groupId, lines, latest)
-            .select { ActivityLogsTable.groupId inList groupIds }
+        return ActivityLogsTable.select(ActivityLogsTable.groupId, lines, latest)
+            .where { ActivityLogsTable.groupId inList groupIds }
             .groupBy(ActivityLogsTable.groupId)
             .associate { it[ActivityLogsTable.groupId] to "${it[lines]}-${it[latest]}" }
     }
 
     private fun loadGroupDto(groupId: UUID): GroupDto {
         val memberRows = GroupMembersTable
-            .select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
+            .selectAll().where { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }
             .toList()
         val avatars = avatarUrlsByUser(memberRows)
-        return GroupsTable.select { GroupsTable.id eq groupId }.single()
+        return GroupsTable.selectAll().where { GroupsTable.id eq groupId }.single()
             .toGroupDto(memberRows.map { it.toMemberDto(avatars) })
     }
 
@@ -687,8 +693,8 @@ class GroupService {
         val userIds = memberRows.mapNotNull { it[GroupMembersTable.userId] }.distinct()
         if (userIds.isEmpty()) return emptyMap()
         return UsersTable
-            .slice(UsersTable.id, UsersTable.avatarUrl)
-            .select { (UsersTable.id inList userIds) and UsersTable.avatarUrl.isNotNull() }
+            .select(UsersTable.id, UsersTable.avatarUrl)
+            .where { (UsersTable.id inList userIds) and UsersTable.avatarUrl.isNotNull() }
             .associate { it[UsersTable.id] to it[UsersTable.avatarUrl].orEmpty() }
     }
 
@@ -719,7 +725,7 @@ class GroupService {
     )
 
     private fun memberOf(groupId: UUID, memberId: UUID): GroupMemberDto? = GroupMembersTable
-        .select {
+        .selectAll().where {
             (GroupMembersTable.id eq memberId) and (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull()
         }
         .singleOrNull()?.let { row -> row.toMemberDto(avatarUrlsByUser(listOf(row))) }
@@ -736,7 +742,7 @@ class GroupService {
         val chosenId = memberReq.id?.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
         // A repeated request must not fail because the member it created before is already there
         chosenId?.takeUnless { isNewGroup }?.let { id ->
-            GroupMembersTable.select { (GroupMembersTable.id eq id) and (GroupMembersTable.groupId eq groupId) }
+            GroupMembersTable.selectAll().where { (GroupMembersTable.id eq id) and (GroupMembersTable.groupId eq groupId) }
                 .singleOrNull()?.let { return it.toMemberDto() }
         }
         RequestValidation.requireValidPersonName(
@@ -747,12 +753,12 @@ class GroupService {
         val userUuid = memberReq.userId?.toUuidOrReject(Constants.Messages.INVALID_USER_ID)
 
         val userRow = userUuid?.let { id ->
-            UsersTable.select { (UsersTable.id eq id) and UsersTable.deletedAt.isNull() }.singleOrNull()
+            UsersTable.selectAll().where { (UsersTable.id eq id) and UsersTable.deletedAt.isNull() }.singleOrNull()
                 ?: rejectNotFound(Constants.Messages.USER_NOT_FOUND)
         }
 
         val removedMember = userUuid?.takeUnless { isNewGroup }?.let { id ->
-            GroupMembersTable.select {
+            GroupMembersTable.selectAll().where {
                 (GroupMembersTable.groupId eq groupId) and
                         (GroupMembersTable.userId eq id) and
                         GroupMembersTable.deletedAt.isNotNull()

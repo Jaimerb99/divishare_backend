@@ -4,13 +4,14 @@ import com.jrb.db.ExpensesTable
 import com.jrb.db.GroupsTable
 import com.jrb.db.SettlementsTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.isNull
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.select
-import org.jetbrains.exposed.sql.update
-import org.jetbrains.exposed.sql.vendors.ForUpdateOption
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
+import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
 import java.util.UUID
 
 /**
@@ -45,7 +46,7 @@ object SettledAccounts {
      * other. MUST be the first thing written in a dbQuery block.
      */
     fun lock(groupId: UUID) {
-        GroupsTable.slice(GroupsTable.id).select { GroupsTable.id eq groupId }.forUpdate(ForUpdateOption.PostgreSQL.ForNoKeyUpdate()).toList()
+        GroupsTable.select(GroupsTable.id).where { GroupsTable.id eq groupId }.forUpdate(ForUpdateOption.PostgreSQL.ForNoKeyUpdate()).toList()
     }
 
     /** MUST be called inside a dbQuery block, after [lock]. */
@@ -77,13 +78,13 @@ object SettledAccounts {
     /** Those that were already paid before this existed, or that the server itself has changed. */
     suspend fun catchUp() {
         val groups = dbQuery {
-            SettlementsTable.slice(SettlementsTable.groupId)
-                .select { SettlementsTable.closedAt.isNull() and SettlementsTable.deletedAt.isNull() and (SettlementsTable.isPending eq false) }
+            SettlementsTable.select(SettlementsTable.groupId)
+                .where { SettlementsTable.closedAt.isNull() and SettlementsTable.deletedAt.isNull() and (SettlementsTable.isPending eq false) }
                 .withDistinct().map { it[SettlementsTable.groupId] }
         }
         groups.forEach { dbQuery { lock(it); close(it) } }
     }
 
     private fun closedDatesOf(groupId: UUID): MutableSet<Long> =
-        SettlementsTable.slice(SettlementsTable.closedAt).select { SettlementsTable.groupId eq groupId }.mapNotNull { it[SettlementsTable.closedAt] }.toMutableSet()
+        SettlementsTable.select(SettlementsTable.closedAt).where { SettlementsTable.groupId eq groupId }.mapNotNull { it[SettlementsTable.closedAt] }.toMutableSet()
 }

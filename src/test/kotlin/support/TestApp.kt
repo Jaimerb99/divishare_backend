@@ -12,7 +12,7 @@ import io.ktor.server.config.mergeWith
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 
-import org.jetbrains.exposed.sql.transactions.TransactionManager
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 
 fun runTestApp(settings: Map<String, String> = emptyMap(), block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
     TestDb.clean()
@@ -38,7 +38,7 @@ fun runTestApp(settings: Map<String, String> = emptyMap(), block: suspend Applic
     startApplication()
 
     // Safety net: never run a test against a database that is not the Testcontainers one
-    val url = TransactionManager.defaultDatabase?.url
+    val url = TransactionManager.primaryDatabase?.url
     check(url != null && url.contains(":${TestDb.port}/")) {
         "SAFETY CHECK FAILED: the app is connected to '$url' instead of the test container"
     }

@@ -37,28 +37,28 @@ Versions come from `gradle/libs.versions.toml`.
 
 | Area            | Technology                                                                         | Version                                |
 |:----------------|:-----------------------------------------------------------------------------------|:---------------------------------------|
-| Framework       | Ktor (Netty engine)                                                                | `3.5.2`                                |
-| Language        | Kotlin (JVM toolchain 21)                                                          | `2.3.21`                               |
+| Framework       | Ktor (Netty engine)                                                                | `3.6.2`                                |
+| Language        | Kotlin (JVM toolchain 25)                                                          | `2.5.0`                                |
 | Database        | PostgreSQL (JDBC driver)                                                           | `42.7.13`                              |
-| ORM             | JetBrains Exposed (`core`, `jdbc`, `java-time`)                                    | `0.45.0`                               |
-| Connection pool | HikariCP                                                                           | `5.1.0`                                |
-| Auth & security | Ktor Auth JWT, jBCrypt                                                             | Ktor `3.5.2`, jBCrypt `0.4`            |
-| Serialization   | `kotlinx.serialization` (JSON)                                                     | Kotlin `2.3.21`                        |
-| Error handling  | Ktor StatusPages                                                                   | `3.5.2`                                |
-| Images          | Cloudinary (`cloudinary-http44`)                                                   | `1.36.0`                               |
-| Email           | JavaMail (`javax.mail`)                                                            | `1.6.2`                                |
+| ORM             | JetBrains Exposed (`core`, `jdbc`)                                                 | `1.6.2`                                |
+| Connection pool | HikariCP                                                                           | `7.0.2`                                |
+| Auth & security | Ktor Auth JWT, BCrypt (`at.favre.lib`)                                             | Ktor `3.6.2`, BCrypt `0.10.2`          |
+| Serialization   | `kotlinx.serialization` (JSON)                                                     | Kotlin `2.5.0`                         |
+| Error handling  | Ktor StatusPages                                                                   | `3.6.2`                                |
+| Images          | Cloudinary (`cloudinary-http5`)                                                    | `2.4.0`                                |
+| Email           | Angus Mail (`jakarta.mail`)                                                        | `2.0.5`                                |
 | Logging         | Logback Classic                                                                    | `1.5.37`                               |
-| Testing         | JUnit 5 (`kotlin-test-junit5`), MockK, Testcontainers (PostgreSQL), Ktor Test Host | MockK `1.14.6`, Testcontainers `2.0.2` |
+| Testing         | JUnit 5 (`kotlin-test-junit5`), Testcontainers (PostgreSQL), Ktor Test Host        | Testcontainers `2.0.3`                 |
 
 Project coordinates: group `com.jrb`, version `1.0.0-SNAPSHOT`.
 
-**Why Exposed 0.45.0.** It is an older release than the rest of the dependencies and it was kept on purpose: the 0.4x line is the one with the classic DSL used all over the data layer (`select { }`, `update { }`, `Table`), and the later versions (0.5x and 1.0) changed those packages and signatures, so upgrading means rewriting every query without adding any feature the project needs. Queries are built with the DSL, so values always travel as statement parameters. Moving to the new API is listed as an improvement in [Known design decisions](#known-design-decisions).
+**Exposed 1.x.** Queries are built with the DSL (`selectAll().where { }`, `update { }`, `Table`), so values always travel as statement parameters. Ids are `java.util.UUID`, with `javaUUID()`: the `uuid()` of 1.x is the one of Kotlin.
 
 ## 3. Getting Started
 
 ### Prerequisites
 
-- JDK 21
+- JDK 25 (Gradle downloads it if it is missing)
 - Docker (for the local PostgreSQL database and for the integration tests)
 
 ### 1. Start a local PostgreSQL
@@ -331,7 +331,7 @@ Access tokens are short-lived (15 minutes) and carry these claims: `aud`, `iss`,
 
 The schema is defined with JetBrains Exposed and created automatically at startup (`SchemaUtils.create`, no migrations). The connection is managed by the `DatabaseFactory` singleton:
 
-- HikariCP pool with a **maximum of 3 connections**, `autoCommit` disabled and the `TRANSACTION_REPEATABLE_READ` isolation level.
+- HikariCP pool with a **maximum of 8 connections**, `autoCommit` disabled and the `TRANSACTION_READ_COMMITTED` isolation level.
 - It connects **once per JVM**: Exposed keeps the default database in global state, so later `init` calls with the same URL are no-ops (this is what lets every Ktor test application reuse the connection), and switching to a different URL fails.
 - The pool is closed by a JVM shutdown hook.
 - Queries run through `dbQuery { }`, a suspending transaction on `Dispatchers.IO`.
@@ -487,7 +487,6 @@ erDiagram
 
 - **Amounts are `Double` in the database and in the JSON, but every calculation uses whole cents.** `BalanceCalculator` and `ExpenseSettlement` convert each amount with `round(amount * 100)` before adding anything, so balances never accumulate floating point error, and the apps do the same arithmetic with `Long` cents. Validation only checks that an amount is finite, greater than zero and at most 1,000,000,000 (and that the shares add up to the total within half a cent); more decimals are accepted and rounded when converted to cents. The cleaner design is `NUMERIC(12,2)` columns or an integer number of cents; it was not done because it changes the API contract (JSON numbers) and every service at once, so it is listed as the main improvement.
 - **The schema is created by `SchemaUtils.create` plus idempotent `ALTER TABLE ... IF NOT EXISTS` statements** in `DatabaseFactory`, not by a migration tool. It is enough for a project with a single deployment; a tool such as Flyway would be the next step.
-- **Exposed 0.45.0** is kept on purpose, see [Tech Stack](#2-tech-stack).
 
 ### Identity & authentication
 
@@ -881,7 +880,7 @@ Services orchestrate database transactions (wrapped in `dbQuery` blocks), enforc
 | Service              | Responsibilities                                                                                                                                                                                                                                                                                                                                                                                                 |
 |:---------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `UserService`        | Passwords hashed with **BCrypt** (unique salt); JWT refresh token rotation and validation; 3-step password recovery (generate numeric PIN, validate PIN, reset password); **soft delete** of accounts (`isActive = false` + `deletedAt`) with a 30-day grace period; at login, a deactivated account must reset its password to be reactivated, and one past the grace period is reported as permanently deleted and can no longer recover its password (`AccountPolicy`); refresh tokens expire after 90 days and `/users/logout` revokes the one of a device |
-| `EmailService`       | Sends the sign-up codes and recovery PINs with `javax.mail` over SMTP with STARTTLS. Without `MAIL_SENDER` (or in tests) nothing is sent and, outside production, the message with the code is written to the log; `register-code` still answers `200`                                                                                                                                                                                                                                                                                                                             |
+| `EmailService`       | Sends the sign-up codes and recovery PINs with `jakarta.mail` over SMTP with STARTTLS. Without `MAIL_SENDER` (or in tests) nothing is sent and, outside production, the message with the code is written to the log; `register-code` still answers `200`                                                                                                                                                                                                                                                                                                                             |
 | `GroupService`       | Creates groups and manages memberships; supports ghost users (`null` userId); prevents adding the same registered user twice to a group                                                                                                                                                                                                                                                                          |
 | `ExpenseService`     | Aborts on duplicate expense/split IDs (`DuplicateEntityException`); pagination with SQL `LIMIT`/`OFFSET`; `includeDeleted` and `since` for sync; updates replace the old splits atomically in one transaction                                                                                                                                                                                                    |
 | `SettlementService`  | Debt repayments with pagination (`page`, `limit`, no `since`/`includeDeleted`) and soft deletes. The payer/receiver rule applies when a payment is created; editing or deleting one only requires being a member of the group                                                                                                                                                                                                                                                                                                                                   |

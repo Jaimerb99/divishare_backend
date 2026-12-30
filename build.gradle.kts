@@ -7,12 +7,17 @@ plugins {
 group = "com.jrb"
 version = "1.0.0-SNAPSHOT"
 
+// Java 24 and later warn when a library loads native code, and Netty does
+val nativeAccess = "--enable-native-access=ALL-UNNAMED"
+
 application {
     mainClass = "io.ktor.server.netty.EngineMain"
+    applicationDefaultJvmArgs = listOf(nativeAccess)
 }
 
 kotlin {
-    jvmToolchain(21)
+    // Gradle downloads it by itself if it is not installed (foojay plugin in settings.gradle.kts)
+    jvmToolchain(25)
 }
 
 dependencies {
@@ -29,11 +34,10 @@ dependencies {
 
     implementation(libs.exposed.core)
     implementation(libs.exposed.jdbc)
-    implementation(libs.exposed.java.time)
     implementation(libs.hikaricp)
     implementation(libs.postgresql)
-    implementation(libs.jbcrypt)
-    implementation(libs.javax.mail)
+    implementation(libs.bcrypt)
+    implementation(libs.angus.mail)
 
     // Logs
     implementation(libs.logback.classic)
@@ -45,11 +49,18 @@ dependencies {
 
     // Cloudinary
     implementation(libs.cloudinary)
+    // The HTTP client that it brings, without the holes of the version it asks for
+    constraints {
+        implementation(libs.hc.client)
+        implementation(libs.hc.core)
+        implementation(libs.hc.http2)
+    }
 
 }
 
 tasks.test {
     useJUnitPlatform()
+    jvmArgs(nativeAccess)
 }
 
 // Load variables from .env (if present) so they are available in run and test
@@ -62,6 +73,7 @@ val dotenv: Map<String, String> = file(".env").takeIf { it.exists() }
 
 tasks.withType<JavaExec>().configureEach {
     environment(dotenv)
+    jvmArgs(nativeAccess)
 }
 
 tasks.test {

@@ -1,8 +1,9 @@
 package com.jrb.services
 
 import com.jrb.utils.AuditUtils
-import org.jetbrains.exposed.sql.Op
-import org.jetbrains.exposed.sql.and
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.Op
+import org.jetbrains.exposed.v1.core.and
 import com.jrb.db.ActivityLogsTable
 import com.jrb.db.SettlementsTable
 import com.jrb.db.UsersTable
@@ -14,10 +15,11 @@ import com.jrb.utils.AppLogger
 import com.jrb.utils.Constants
 import com.jrb.utils.SecurityUtils
 import com.jrb.utils.rethrowIfExpected
-import org.jetbrains.exposed.sql.ResultRow
-import org.jetbrains.exposed.sql.SortOrder
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
-import org.jetbrains.exposed.sql.select
+import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.util.UUID
 
 class ActivityLogService {
@@ -40,28 +42,26 @@ class ActivityLogService {
                 // 2. Calculate pagination metrics
                 val offset = ((page - 1) * limit).toLong()
 
-                val asked = Op.build {
-                    val ofGroup = ActivityLogsTable.groupId eq targetGroupId
-                    if (entityId == null) ofGroup else ofGroup and (ActivityLogsTable.entityId eq entityId)
-                }
+                val ofGroup = ActivityLogsTable.groupId eq targetGroupId
+                val asked = if (entityId == null) ofGroup else ofGroup and (ActivityLogsTable.entityId eq entityId)
 
                 // 3. Fetch ONLY the requested page of logs
                 val logsRows = ActivityLogsTable
-                    .select { asked }
+                    .selectAll().where { asked }
                     .orderBy(ActivityLogsTable.createdAt to SortOrder.DESC)
-                    .limit(n = limit, offset = offset) // <-- SQL LIMIT and OFFSET applied here
+                    .limit(limit).offset(offset) // <-- SQL LIMIT and OFFSET applied here
 
                 // 4. Map to DTOs
                 val rows = logsRows.toList()
-                val (totalItems, totalPages) = pagesOf(page, limit, rows.size) { ActivityLogsTable.select { asked }.count() }
+                val (totalItems, totalPages) = pagesOf(page, limit, rows.size) { ActivityLogsTable.selectAll().where { asked }.count() }
                 val actorNames = UsersTable
-                    .slice(UsersTable.id, UsersTable.name)
-                    .select { UsersTable.id inList rows.map { it[ActivityLogsTable.userId] }.distinct() }
+                    .select(UsersTable.id, UsersTable.name)
+                    .where { UsersTable.id inList rows.map { it[ActivityLogsTable.userId] }.distinct() }
                     .associate { it[UsersTable.id] to it[UsersTable.name] }
                 // Read from the payment itself, which is kept when it is undone: the lines written before this existed say it too
                 val payments = rows.filter { it[ActivityLogsTable.entityType] == Constants.Audit.ENTITY_SETTLEMENT }
                     .map { it[ActivityLogsTable.entityId] }.distinct().ifEmpty { null }
-                    ?.let { ids -> SettlementsTable.select { SettlementsTable.id inList ids }.associate { it[SettlementsTable.id] to it.toPaymentDto() } }
+                    ?.let { ids -> SettlementsTable.selectAll().where { SettlementsTable.id inList ids }.associate { it[SettlementsTable.id] to it.toPaymentDto() } }
                     .orEmpty()
                 val items = rows.map { row ->
                     ActivityLogDto(

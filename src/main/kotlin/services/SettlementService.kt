@@ -20,14 +20,16 @@ import com.jrb.utils.Constants
 import com.jrb.utils.DuplicateErrorCode
 import com.jrb.utils.DuplicateEntityException
 import com.jrb.utils.SecurityUtils
-import org.jetbrains.exposed.sql.ResultRow
-import org.jetbrains.exposed.sql.SortOrder
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.select
-import org.jetbrains.exposed.sql.update
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
 import java.util.UUID
 
 class SettlementService {
@@ -38,10 +40,10 @@ class SettlementService {
     // receiver only. When the person involved has no account, the creator of the group acts for them.
     // Says whether the receiver has to confirm it, when it is somebody else who registers it and they want to check them.
     private fun ensureCanRegister(callerId: UUID, groupId: UUID, payerId: UUID, receiverId: UUID, method: String): Boolean {
-        val members = GroupMembersTable.select {
+        val members = GroupMembersTable.selectAll().where {
             (GroupMembersTable.groupId eq groupId) and (GroupMembersTable.id inList listOf(payerId, receiverId))
         }.associateBy { it[GroupMembersTable.id] }
-        val callerIsGroupCreator = GroupsTable.select {
+        val callerIsGroupCreator = GroupsTable.selectAll().where {
             (GroupsTable.id eq groupId) and (GroupsTable.createdById eq callerId)
         }.count() > 0
 
@@ -58,7 +60,7 @@ class SettlementService {
 
     // The payment, once nobody else is changing the accounts of its group. MUST be called inside a dbQuery block
     private fun lockedSettlement(id: UUID): ResultRow? {
-        fun row() = SettlementsTable.select { (SettlementsTable.id eq id) and SettlementsTable.deletedAt.isNull() }.singleOrNull()
+        fun row() = SettlementsTable.selectAll().where { (SettlementsTable.id eq id) and SettlementsTable.deletedAt.isNull() }.singleOrNull()
         SettledAccounts.lock((row() ?: return null)[SettlementsTable.groupId])
         return row()
     }
@@ -77,7 +79,7 @@ class SettlementService {
         closedAt = this[SettlementsTable.closedAt]
     )
 
-    private fun dtoOf(id: UUID) = SettlementsTable.select { SettlementsTable.id eq id }.single().toDto()
+    private fun dtoOf(id: UUID) = SettlementsTable.selectAll().where { SettlementsTable.id eq id }.single().toDto()
 
     suspend fun createSettlement(authenticatedUserId: UUID, request: CreateSettlementRequest): SettlementDto? {
         return try {
@@ -98,7 +100,7 @@ class SettlementService {
                 val mustConfirm = ensureCanRegister(authenticatedUserId, targetGroupId, payerId, receiverId, request.method)
 
                 // Verify if settlement ID already exists
-                val exists = SettlementsTable.select { SettlementsTable.id eq newSettlementId }.count() > 0
+                val exists = SettlementsTable.selectAll().where { SettlementsTable.id eq newSettlementId }.count() > 0
                 if (exists) {
                     throw DuplicateEntityException(DuplicateErrorCode.SETTLEMENT_ID_ALREADY_EXISTS)
                 }
@@ -150,15 +152,15 @@ class SettlementService {
 
                 val offset = ((page - 1) * limit).toLong()
 
-                val settlementsRows = SettlementsTable.select {
+                val settlementsRows = SettlementsTable.selectAll().where {
                     (SettlementsTable.groupId eq targetGroupId) and SettlementsTable.deletedAt.isNull()
                 }
                     .orderBy(SettlementsTable.createdAt to SortOrder.DESC, SettlementsTable.id to SortOrder.ASC)
-                    .limit(n = limit, offset = offset)
+                    .limit(limit).offset(offset)
                     .toList()
 
                 val (totalItems, totalPages) = pagesOf(page, limit, settlementsRows.size) {
-                    SettlementsTable.select { (SettlementsTable.groupId eq targetGroupId) and SettlementsTable.deletedAt.isNull() }.count()
+                    SettlementsTable.selectAll().where { (SettlementsTable.groupId eq targetGroupId) and SettlementsTable.deletedAt.isNull() }.count()
                 }
 
                 val items = settlementsRows.map { it.toDto() }

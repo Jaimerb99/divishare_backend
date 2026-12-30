@@ -38,22 +38,29 @@ import com.jrb.utils.SecurityUtils
 import com.jrb.utils.TokenManager
 import com.jrb.utils.rejectTooManyRequests
 import com.jrb.utils.rethrowIfExpected
-import org.jetbrains.exposed.sql.Op
-import org.jetbrains.exposed.sql.ResultRow
-import org.jetbrains.exposed.sql.SqlExpressionBuilder
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.less
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.or
-import org.jetbrains.exposed.sql.deleteWhere
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.select
-import org.jetbrains.exposed.sql.update
-import org.mindrot.jbcrypt.BCrypt
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNotNull
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.core.Op
+import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.plus
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
+import at.favre.lib.crypto.bcrypt.BCrypt
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.UUID
+
+// What it takes to check a password. Each hash carries its own, so changing it does not close the door to anybody
+private const val HASH_COST = 10
 
 class UserService {
 
@@ -77,7 +84,7 @@ class UserService {
 
         return try {
             val numericPin = dbQuery {
-                if (UsersTable.select { UsersTable.email eq request.email }.count() > 0) {
+                if (UsersTable.selectAll().where { UsersTable.email eq request.email }.count() > 0) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.REGISTRATION_EMAIL_EXISTS.format(request.email))
                     return@dbQuery null
                 }
@@ -89,7 +96,7 @@ class UserService {
                 val now = System.currentTimeMillis()
                 PendingRegistrationsTable.deleteWhere { PendingRegistrationsTable.expiresAt less now }
 
-                val pending = PendingRegistrationsTable.select { PendingRegistrationsTable.email eq request.email }.singleOrNull()
+                val pending = PendingRegistrationsTable.selectAll().where { PendingRegistrationsTable.email eq request.email }.singleOrNull()
                 if (pending != null) {
                     requirePinAllowed(pending[PendingRegistrationsTable.expiresAt], pending[PendingRegistrationsTable.attempts], now)
                 }
@@ -131,11 +138,11 @@ class UserService {
     suspend fun registerUser(request: ConfirmRegistrationRequest): RegistrationResult {
         return try {
             dbQuery {
-                if (UsersTable.select { UsersTable.email eq request.email }.count() > 0) {
+                if (UsersTable.selectAll().where { UsersTable.email eq request.email }.count() > 0) {
                     return@dbQuery RegistrationResult.EmailTaken
                 }
 
-                val pending = PendingRegistrationsTable.select { PendingRegistrationsTable.email eq request.email }
+                val pending = PendingRegistrationsTable.selectAll().where { PendingRegistrationsTable.email eq request.email }
                     .singleOrNull() ?: return@dbQuery RegistrationResult.InvalidPin
 
                 val isCodeRight = matchesPin(
@@ -181,7 +188,7 @@ class UserService {
 
     suspend fun loginUser(request: LoginRequest): LoginResult {
         // A failure of the database is thrown (500): it must not be answered as a wrong password
-        val userRow = dbQuery { UsersTable.select { UsersTable.email eq request.email }.singleOrNull() }
+        val userRow = dbQuery { UsersTable.selectAll().where { UsersTable.email eq request.email }.singleOrNull() }
 
         if (userRow == null) {
             AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_USER_NOT_FOUND.format(request.email))
@@ -197,7 +204,7 @@ class UserService {
         }
 
         // Slow on purpose, so it is checked without holding a connection to the database
-        val isPasswordValid = withContext(Dispatchers.Default) { BCrypt.checkpw(request.password, storedHash) }
+        val isPasswordValid = withContext(Dispatchers.Default) { BCrypt.verifyer().verify(request.password.toCharArray(), storedHash.toCharArray()).verified }
         if (!isPasswordValid) {
             AppLogger.warn(tag, Constants.Logging.LogMessages.LOGIN_INVALID_PASSWORD.format(request.email))
             return LoginResult.InvalidCredentials
@@ -227,13 +234,13 @@ class UserService {
         }
 
         val known = dbQuery {
-            (UserIdentitiesTable innerJoin UsersTable).select {
+            (UserIdentitiesTable innerJoin UsersTable).selectAll().where {
                 (UserIdentitiesTable.provider eq Constants.Auth.PROVIDER_GOOGLE) and (UserIdentitiesTable.subject eq person.subject)
             }.singleOrNull()
         }
         if (known != null) return known.accountStatus() to known[UsersTable.email]
 
-        val exists = dbQuery { UsersTable.select { UsersTable.email eq person.email }.count() > 0 }
+        val exists = dbQuery { UsersTable.selectAll().where { UsersTable.email eq person.email }.count() > 0 }
         if (!exists) {
             val created = dbQuery {
                 val newId = UUID.randomUUID()
@@ -268,7 +275,7 @@ class UserService {
     }
 
     suspend fun hasAvatar(userId: UUID): Boolean = dbQuery {
-        UsersTable.select { (UsersTable.id eq userId) and UsersTable.avatarUrl.isNotNull() }.count() > 0
+        UsersTable.selectAll().where { (UsersTable.id eq userId) and UsersTable.avatarUrl.isNotNull() }.count() > 0
     }
 
 // ==========================================
@@ -313,7 +320,7 @@ class UserService {
      */
     suspend fun renewRefreshToken(email: String, deviceId: String, token: String): String? = dbQuery {
         val now = System.currentTimeMillis()
-        val row = RefreshTokensTable.select {
+        val row = RefreshTokensTable.selectAll().where {
             (RefreshTokensTable.email eq email) and (RefreshTokensTable.deviceId eq deviceId)
         }.singleOrNull()?.takeIf { it[RefreshTokensTable.expiresAt] > now }
 
@@ -350,7 +357,7 @@ class UserService {
         return try {
             AppLogger.info(tag, Constants.Logging.LogMessages.RECOVERY_REQUESTED.format(email))
             val numericPin = dbQuery {
-                val userRow = UsersTable.select { UsersTable.email eq email }.singleOrNull()
+                val userRow = UsersTable.selectAll().where { UsersTable.email eq email }.singleOrNull()
 
                 if (userRow == null) {
                     AppLogger.warn(tag, Constants.Logging.LogMessages.RECOVERY_USER_NOT_FOUND.format(email))
@@ -398,7 +405,7 @@ class UserService {
     suspend fun verifyPin(email: String, pin: String): Boolean {
         return try {
             dbQuery {
-                val userRow = UsersTable.select { UsersTable.email eq email }.singleOrNull()
+                val userRow = UsersTable.selectAll().where { UsersTable.email eq email }.singleOrNull()
                 val isValid = userRow != null && !userRow.isPermanentlyDeleted() &&
                         checkPin(userRow, pin, System.currentTimeMillis())
 
@@ -423,7 +430,7 @@ class UserService {
 
         return try {
             dbQuery {
-                val userRow = UsersTable.select { UsersTable.email eq request.email }.singleOrNull()
+                val userRow = UsersTable.selectAll().where { UsersTable.email eq request.email }.singleOrNull()
 
                 if (userRow == null || userRow.isPermanentlyDeleted() ||
                     !checkPin(userRow, request.pin, System.currentTimeMillis())
@@ -475,7 +482,7 @@ class UserService {
         (Constants.Security.PIN_MIN + secureRandom.nextInt(Constants.Security.PIN_MAX - Constants.Security.PIN_MIN + 1)).toString()
 
     private suspend fun hashOf(password: String): String =
-        withContext(Dispatchers.Default) { BCrypt.hashpw(password, BCrypt.gensalt()) }
+        withContext(Dispatchers.Default) { BCrypt.withDefaults().hashToString(HASH_COST, password.toCharArray()) }
 
     // Compares the code in constant time and counts every wrong attempt through [onWrongPin]; after
     // PIN_MAX_ATTEMPTS the code is locked until it expires. MUST run inside a dbQuery block.
@@ -517,7 +524,7 @@ class UserService {
         return try {
             var closed: UUID? = null
             val isDeleted = dbQuery {
-                closed = UsersTable.slice(UsersTable.id).select { UsersTable.email eq email }.singleOrNull()?.get(UsersTable.id)
+                closed = UsersTable.select(UsersTable.id).where { UsersTable.email eq email }.singleOrNull()?.get(UsersTable.id)
                 val updatedCount = UsersTable.update({ UsersTable.email eq email }) {
                     it[isActive] = false
                     it[deletedAt] = System.currentTimeMillis()
@@ -543,7 +550,7 @@ class UserService {
 
     suspend fun getUserById(userId: UUID): UserDto? = dbQuery {
         UsersTable
-            .select { (UsersTable.id eq userId) and UsersTable.deletedAt.isNull() }
+            .selectAll().where { (UsersTable.id eq userId) and UsersTable.deletedAt.isNull() }
             .singleOrNull()
             ?.toUserDto()
     }
@@ -557,7 +564,7 @@ class UserService {
                     throw DuplicateEntityException(DuplicateErrorCode.PHONE_ALREADY_EXISTS)
                 }
 
-                val previousName = UsersTable.select { UsersTable.id eq userId }.singleOrNull()?.get(UsersTable.name)
+                val previousName = UsersTable.selectAll().where { UsersTable.id eq userId }.singleOrNull()?.get(UsersTable.name)
                     ?: rejectNotFound(Constants.Messages.USER_NOT_FOUND)
 
                 val updatedRows = UsersTable.update({ (UsersTable.id eq userId) and UsersTable.deletedAt.isNull() }) {
@@ -572,7 +579,7 @@ class UserService {
                     renameMembers(userId, previousName, request.name)
                 }
 
-                UsersTable.select { UsersTable.id eq userId }.single().toUserDto()
+                UsersTable.selectAll().where { UsersTable.id eq userId }.single().toUserDto()
             }
         } catch (e: Exception) {
             e.rethrowIfExpected()
@@ -593,7 +600,7 @@ class UserService {
 
         return try {
             dbQuery {
-                UsersTable.select {
+                UsersTable.selectAll().where {
                     val conditions: List<Op<Boolean>> = listOfNotNull(
                         emails.takeIf { it.isNotEmpty() }?.let { UsersTable.email inList it },
                         phones.takeIf { it.isNotEmpty() }?.let { UsersTable.phone inList it }
@@ -635,16 +642,14 @@ class UserService {
     // MUST be called inside a dbQuery block.
     private fun renameMembers(userId: UUID, previousName: String, newName: String) {
         val now = System.currentTimeMillis()
-        val followingAccountName: SqlExpressionBuilder.() -> Op<Boolean> = {
-            (GroupMembersTable.userId eq userId) and
-                    GroupMembersTable.deletedAt.isNull() and
-                    (GroupMembersTable.name eq previousName)
-        }
+        val followingAccountName = (GroupMembersTable.userId eq userId) and
+                GroupMembersTable.deletedAt.isNull() and
+                (GroupMembersTable.name eq previousName)
 
-        val groupIds = GroupMembersTable.select(followingAccountName).map { it[GroupMembersTable.groupId] }.distinct()
+        val groupIds = GroupMembersTable.selectAll().where { followingAccountName }.map { it[GroupMembersTable.groupId] }.distinct()
         if (groupIds.isEmpty()) return
 
-        GroupMembersTable.update(followingAccountName) {
+        GroupMembersTable.update({ followingAccountName }) {
             it[GroupMembersTable.name] = newName
             it[updatedAt] = now
         }
@@ -655,7 +660,7 @@ class UserService {
 
     // MUST be called inside a dbQuery block
     private fun isPhoneTaken(phone: String, exceptUserId: UUID? = null): Boolean =
-        UsersTable.select {
+        UsersTable.selectAll().where {
             val taken = UsersTable.phone eq phone
             if (exceptUserId != null) taken and (UsersTable.id neq exceptUserId) else taken
         }.count() > 0
@@ -672,7 +677,7 @@ class UserService {
 
     // Null only when the account does not exist; a database failure is thrown
     suspend fun getUserIdByEmail(email: String): String? = dbQuery {
-        UsersTable.select { UsersTable.email eq email }.singleOrNull()?.get(UsersTable.id)?.toString()
+        UsersTable.selectAll().where { UsersTable.email eq email }.singleOrNull()?.get(UsersTable.id)?.toString()
     }
 
     private fun ResultRow.isPermanentlyDeleted(): Boolean =

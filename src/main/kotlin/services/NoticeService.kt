@@ -27,13 +27,16 @@ import com.jrb.utils.rejectConflict
 import com.jrb.utils.rejectNotFound
 import com.jrb.utils.rejectTooManyRequests
 import com.jrb.utils.rejectUnprocessable
-import org.jetbrains.exposed.sql.SortOrder
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.deleteWhere
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.or
-import org.jetbrains.exposed.sql.select
+import org.jetbrains.exposed.v1.core.greater
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.util.UUID
 
 private const val MAX_DEVICE_ID = 128
@@ -76,10 +79,10 @@ class NoticeService(private val dispatcher: NoticeDispatcher, private val balanc
 
     /** What has happened since [after], for the devices that ask by themselves. The first time (null) there is no news, only where to start. */
     suspend fun since(userId: UUID, after: Long?, lang: AppLanguage): NoticesDto = dbQuery {
-        val newest = NoticesTable.select { NoticesTable.userId eq userId }.orderBy(NoticesTable.id to SortOrder.DESC).limit(1)
+        val newest = NoticesTable.selectAll().where { NoticesTable.userId eq userId }.orderBy(NoticesTable.id to SortOrder.DESC).limit(1)
             .singleOrNull()?.get(NoticesTable.id) ?: 0L
         if (after == null) return@dbQuery NoticesDto(newest, emptyList())
-        val rows = (NoticesTable innerJoin GroupsTable).select { (NoticesTable.userId eq userId) and (NoticesTable.id greater after) }
+        val rows = (NoticesTable innerJoin GroupsTable).selectAll().where { (NoticesTable.userId eq userId) and (NoticesTable.id greater after) }
             .orderBy(NoticesTable.id to SortOrder.DESC).limit(MAX_ITEMS).toList().reversed()
         val items = rows.groupBy { it[NoticesTable.groupId] }.map { (groupId, notices) ->
             val cards = NoticeText.cards(notices.map { NoticeEvent.valueOf(it[NoticesTable.event]) to Notices.read(it[NoticesTable.data]) }, lang)
@@ -99,14 +102,14 @@ class NoticeService(private val dispatcher: NoticeDispatcher, private val balanc
         // It also checks that whoever asks is in the group
         val balance = balances.getGroupBalance(userId, groupId) ?: error("The balance of $groupId could not be worked out")
         dbQuery {
-            val members = GroupMembersTable.select { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }.toList()
+            val members = GroupMembersTable.selectAll().where { (GroupMembersTable.groupId eq groupId) and GroupMembersTable.deletedAt.isNull() }.toList()
             val mine = members.first { it[GroupMembersTable.userId] == userId }[GroupMembersTable.id]
             val debtor = members.firstOrNull { it[GroupMembersTable.id] == memberId } ?: rejectNotFound(Constants.Messages.MEMBER_NOT_FOUND)
             val debtorUser = debtor[GroupMembersTable.userId] ?: rejectConflict(Constants.Messages.REMINDER_NO_ACCOUNT)
             val owed = balance.transfers.firstOrNull { it.fromMemberId == "$memberId" && it.toMemberId == "$mine" }
                 ?: rejectConflict(Constants.Messages.REMINDER_NOTHING_OWED)
             val myName = members.first { it[GroupMembersTable.id] == mine }[GroupMembersTable.name]
-            val isTooSoon = NoticesTable.select {
+            val isTooSoon = NoticesTable.selectAll().where {
                 (NoticesTable.userId eq debtorUser) and (NoticesTable.groupId eq groupId) and (NoticesTable.event eq NoticeEvent.REMINDER.name) and
                     (NoticesTable.createdAt greater System.currentTimeMillis() - REMINDER_EVERY_MS)
             }.any { Notices.read(it[NoticesTable.data]).actor == myName }

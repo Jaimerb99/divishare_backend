@@ -4,10 +4,12 @@ import com.jrb.db.ExpenseSplitsTable
 import com.jrb.db.ExpensesTable
 import com.jrb.db.SettlementsTable
 import com.jrb.models.PayerShare
-import org.jetbrains.exposed.sql.JoinType
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.select
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.JoinType
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.util.UUID
 
 /** What a group has spent and paid, with only what the accounts need. MUST be read inside a dbQuery block. */
@@ -17,8 +19,8 @@ object GroupLedger {
 
     fun expensesOf(groupId: UUID): List<Spent> = ExpensesTable
         .join(ExpenseSplitsTable, JoinType.LEFT, ExpensesTable.id, ExpenseSplitsTable.expenseId) { ExpenseSplitsTable.deletedAt.isNull() }
-        .slice(ExpensesTable.id, ExpensesTable.createdAt, ExpensesTable.paidById, ExpensesTable.payers, ExpensesTable.closedAt, ExpenseSplitsTable.owedById, ExpenseSplitsTable.amount)
-        .select { (ExpensesTable.groupId eq groupId) and ExpensesTable.deletedAt.isNull() }
+        .select(ExpensesTable.id, ExpensesTable.createdAt, ExpensesTable.paidById, ExpensesTable.payers, ExpensesTable.closedAt, ExpenseSplitsTable.owedById, ExpenseSplitsTable.amount)
+        .where { (ExpensesTable.groupId eq groupId) and ExpensesTable.deletedAt.isNull() }
         .groupBy { it[ExpensesTable.id] }
         .map { (id, rows) ->
             // One with no share left comes in a single row, with nobody in it
@@ -38,10 +40,10 @@ object GroupLedger {
 
     /** Only the ones that count: not those that whoever is paid still has to confirm. */
     fun paymentsOf(groupId: UUID): List<Paid> = SettlementsTable
-        .slice(
+        .select(
             SettlementsTable.id, SettlementsTable.payerId, SettlementsTable.receiverId, SettlementsTable.amount, SettlementsTable.createdAt, SettlementsTable.closedAt
         )
-        .select { (SettlementsTable.groupId eq groupId) and SettlementsTable.deletedAt.isNull() and (SettlementsTable.isPending eq false) }
+        .where { (SettlementsTable.groupId eq groupId) and SettlementsTable.deletedAt.isNull() and (SettlementsTable.isPending eq false) }
         .map {
             Paid(
                 it[SettlementsTable.id], it[SettlementsTable.payerId], it[SettlementsTable.receiverId],

@@ -23,12 +23,13 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.ApplicationTestBuilder
-import org.jetbrains.exposed.sql.ResultRow
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.select
-import org.jetbrains.exposed.sql.transactions.transaction
-import org.jetbrains.exposed.sql.update
+import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.jetbrains.exposed.v1.jdbc.update
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -47,7 +48,7 @@ class AccountLifecycleTest {
     private fun daysAgo(days: Long) = System.currentTimeMillis() - days * Constants.Time.MILLIS_PER_DAY
 
     private fun userRow(email: String): ResultRow? = transaction {
-        UsersTable.select { UsersTable.email eq email }.singleOrNull()
+        UsersTable.selectAll().where { UsersTable.email eq email }.singleOrNull()
     }
 
     private fun setDeletedAt(email: String, deletedAt: Long) = transaction {
@@ -55,7 +56,7 @@ class AccountLifecycleTest {
     }
 
     private fun refreshRows(email: String): List<ResultRow> = transaction {
-        RefreshTokensTable.select { RefreshTokensTable.email eq email }.toList()
+        RefreshTokensTable.selectAll().where { RefreshTokensTable.email eq email }.toList()
     }
 
     private fun setRefreshExpiry(email: String, deviceId: String, expiresAt: Long) = transaction {
@@ -193,7 +194,7 @@ class AccountLifecycleTest {
 
         // The account keeps its row but loses every personal detail and credential
         val anonymized = transaction {
-            UsersTable.select { UsersTable.id eq UUID.fromString(leaver.userId) }.single()
+            UsersTable.selectAll().where { UsersTable.id eq UUID.fromString(leaver.userId) }.single()
         }
         assertTrue(anonymized[UsersTable.email].startsWith(Constants.User.DELETED_EMAIL_PREFIX))
         assertTrue(anonymized[UsersTable.email].endsWith(Constants.User.DELETED_EMAIL_DOMAIN))
@@ -212,10 +213,10 @@ class AccountLifecycleTest {
 
         // Incremental sync must see the change: the group and the member are touched
         val groupUpdatedAt = transaction {
-            GroupsTable.select { GroupsTable.id eq UUID.fromString(groupId) }.single()[GroupsTable.updatedAt]
+            GroupsTable.selectAll().where { GroupsTable.id eq UUID.fromString(groupId) }.single()[GroupsTable.updatedAt]
         }
         val memberUpdatedAt = transaction {
-            GroupMembersTable.select { GroupMembersTable.userId eq UUID.fromString(leaver.userId) }
+            GroupMembersTable.selectAll().where { GroupMembersTable.userId eq UUID.fromString(leaver.userId) }
                 .single()[GroupMembersTable.updatedAt]
         }
         assertTrue(groupUpdatedAt >= before && memberUpdatedAt >= before)
@@ -260,7 +261,7 @@ class AccountLifecycleTest {
         worker.runOnce()
 
         val anonymized = transaction {
-            UsersTable.select { UsersTable.id eq UUID.fromString(leaver.userId) }.single()
+            UsersTable.selectAll().where { UsersTable.id eq UUID.fromString(leaver.userId) }.single()
         }
         assertNull(anonymized[UsersTable.phone])
         assertNull(anonymized[UsersTable.avatarUrl])
@@ -280,11 +281,11 @@ class AccountLifecycleTest {
 
         worker.runOnce()
         val firstEmail = transaction {
-            UsersTable.select { UsersTable.id eq UUID.fromString(gone.userId) }.single()[UsersTable.email]
+            UsersTable.selectAll().where { UsersTable.id eq UUID.fromString(gone.userId) }.single()[UsersTable.email]
         }
         worker.runOnce()
         val secondEmail = transaction {
-            UsersTable.select { UsersTable.id eq UUID.fromString(gone.userId) }.single()[UsersTable.email]
+            UsersTable.selectAll().where { UsersTable.id eq UUID.fromString(gone.userId) }.single()[UsersTable.email]
         }
 
         assertEquals(firstEmail, secondEmail)

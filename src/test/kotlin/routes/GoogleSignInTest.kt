@@ -25,8 +25,9 @@ import java.util.Base64
 import java.util.Date
 import kotlin.test.*
 import kotlinx.serialization.json.JsonElement
-import org.jetbrains.exposed.sql.*
-import org.jetbrains.exposed.sql.transactions.transaction
+import org.jetbrains.exposed.v1.core.*
+import org.jetbrains.exposed.v1.jdbc.*
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 /** The part of Google: gives the token of [email] to whoever brings the right code, secret and proof. */
 private class FakeGoogle : AutoCloseable {

@@ -1,10 +1,11 @@
 package com.jrb.db
 
-import org.jetbrains.exposed.sql.ReferenceOption
-import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.v1.core.ReferenceOption
+import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.java.javaUUID
 
 object ExpensesTable : Table("expenses") {
-    val id = uuid("id").autoGenerate()
+    val id = javaUUID("id").autoGenerate()
 
     // Relationships
     val groupId = reference("group_id", GroupsTable.id, onDelete = ReferenceOption.CASCADE)

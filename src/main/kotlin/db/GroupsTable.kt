@@ -1,12 +1,13 @@
 package com.jrb.db
 
-import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.java.javaUUID
 
 const val DEFAULT_GROUP_ICON = "general"
 const val GROUP_ICON_MAX_LENGTH = 32
 
 object GroupsTable : Table("groups") {
-    val id = uuid("id").autoGenerate()
+    val id = javaUUID("id").autoGenerate()
     val name = varchar("name", 128)
     val currency = varchar("currency", 3)
     val icon = varchar("icon", GROUP_ICON_MAX_LENGTH).default(DEFAULT_GROUP_ICON)

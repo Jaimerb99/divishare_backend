@@ -26,10 +26,11 @@ import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.ktor.server.config.ApplicationConfig
 import kotlinx.coroutines.Dispatchers
-import org.jetbrains.exposed.sql.Database
-import org.jetbrains.exposed.sql.SchemaUtils
-import org.jetbrains.exposed.sql.transactions.experimental.newSuspendedTransaction
-import org.jetbrains.exposed.sql.transactions.transaction
+import kotlinx.coroutines.withContext
+import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.SchemaUtils
+import org.jetbrains.exposed.v1.jdbc.transactions.suspendTransaction
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 // 32 random bytes in Base64 without padding, see TokenManager.generateRefreshToken
 private const val PLAIN_REFRESH_TOKEN_LENGTH = 43
@@ -157,7 +158,7 @@ object DatabaseFactory {
     }
 
     suspend fun <T> dbQuery(block: suspend () -> T): T = try {
-        newSuspendedTransaction(Dispatchers.IO) { block() }
+        withContext(Dispatchers.IO) { suspendTransaction { block() } }
     } catch (e: SQLException) {
         // Text with a null character, which PostgreSQL cannot hold wherever it is: it is the request that is wrong, and
         // answering that the server failed would make the app try it again for ever

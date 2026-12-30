@@ -6,8 +6,10 @@ import com.jrb.utils.AppConfig
 import com.jrb.utils.AppLogger
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.sql.insertIgnore
-import org.jetbrains.exposed.sql.select
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.jdbc.insertIgnore
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -39,7 +41,7 @@ class PushKeys(val publicKey: String, val privateKey: String) {
 
         /** Always the same pair: with another one, every browser would have to be asked for permission again. */
         suspend fun get(): PushKeys = kept ?: dbQuery {
-            fun saved() = ServerKeysTable.select { ServerKeysTable.name eq NAME }.singleOrNull()
+            fun saved() = ServerKeysTable.selectAll().where { ServerKeysTable.name eq NAME }.singleOrNull()
                 ?.let { PushKeys(it[ServerKeysTable.publicKey], it[ServerKeysTable.privateKey]) }
             saved() ?: run {
                 val pair = WebPushCrypto.newKeys()

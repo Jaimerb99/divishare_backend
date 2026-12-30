@@ -1,9 +1,10 @@
 package com.jrb.db
 
-import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.java.javaUUID
 
 object UsersTable : Table("users") {
-    val id = uuid("id").autoGenerate()
+    val id = javaUUID("id").autoGenerate()
     val email = varchar("email", 128).uniqueIndex()
     val passwordHash = varchar("password_hash", 128).nullable()
     val name = varchar("name", 128)
