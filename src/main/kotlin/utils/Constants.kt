@@ -15,11 +15,7 @@ object Constants {
         const val DELETE_SUCCESS = "delete_success"
         const val DELETE_ERROR = "delete_error"
         const val RECOVERY_INVALID = "recovery_invalid"
-        const val EMAIL_RECOVERY_SUBJECT = "email_recovery_subject"
-        const val EMAIL_RECOVERY_BODY = "email_recovery_body"
         const val RECOVERY_EMAIL_SENT = "recovery_email_sent"
-        const val EMAIL_VERIFICATION_SUBJECT = "email_verification_subject"
-        const val EMAIL_VERIFICATION_BODY = "email_verification_body"
         const val EMAIL_VERIFICATION_SENT = "email_verification_sent"
         const val PIN_VALID = "pin_valid"
         const val PIN_INVALID = "pin_invalid"
@@ -282,6 +278,10 @@ object Constants {
         const val SMTP_PORT_KEY = "mail.smtp.port"
         const val SMTP_AUTH_KEY = "mail.smtp.auth"
         const val SMTP_STARTTLS_KEY = "mail.smtp.starttls.enable"
+        const val SMTP_STARTTLS_REQUIRED_KEY = "mail.smtp.starttls.required"
+        // Without them, a mail server that does not answer would keep whoever signs up waiting for ever
+        val SMTP_TIMEOUT_KEYS = listOf("mail.smtp.connectiontimeout", "mail.smtp.timeout", "mail.smtp.writetimeout")
+        const val SMTP_TIMEOUT_MS = "15000"
         const val TRUE_VALUE = "true"
 
     }

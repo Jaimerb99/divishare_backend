@@ -111,9 +111,7 @@ class UserService {
             } ?: return false
 
             // Outside the transaction: the mail server can take seconds, and there are only three connections to the database
-            val subject = Messages.get(Constants.Messages.EMAIL_VERIFICATION_SUBJECT, lang)
-            val body = Messages.get(Constants.Messages.EMAIL_VERIFICATION_BODY, lang, numericPin)
-            if (!emailService.sendEmail(request.email, subject, body) && emailService.isConfigured) {
+            if (!emailService.send(request.email, MailDesign.code(CodeMail.VERIFY, numericPin, lang)) && emailService.isConfigured) {
                 // Nobody has the code, so it must not make them wait to ask for another one
                 dbQuery { PendingRegistrationsTable.deleteWhere { PendingRegistrationsTable.email eq request.email } }
                 rejectUnavailable(Constants.Messages.EMAIL_NOT_SENT)
@@ -379,9 +377,7 @@ class UserService {
             } ?: return false
 
             // Outside the transaction, as in the sign-up
-            val subject = Messages.get(Constants.Messages.EMAIL_RECOVERY_SUBJECT, lang)
-            val body = Messages.get(Constants.Messages.EMAIL_RECOVERY_BODY, lang, numericPin)
-            val sent = emailService.sendEmail(email, subject, body)
+            val sent = emailService.send(email, MailDesign.code(CodeMail.RECOVER, numericPin, lang))
             if (!sent && emailService.isConfigured) {
                 dbQuery {
                     UsersTable.update({ UsersTable.email eq email }) {

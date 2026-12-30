@@ -3,6 +3,7 @@ package com.jrb.notifications
 import com.jrb.db.GroupMembersTable
 import com.jrb.db.GroupsTable
 import com.jrb.db.NoticesTable
+import com.jrb.models.RepeatPeriod
 import com.jrb.utils.Constants
 import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.Serializable
@@ -22,7 +23,11 @@ data class NoticeData(
     val amount: Double = 0.0,
     val currency: String = "",
     val share: Double? = null,
-    val mine: Boolean = false
+    val mine: Boolean = false,
+    /** Of an expense that repeats: how often. */
+    val period: String? = null,
+    /** Of a payment that waits for an answer. */
+    val paymentId: String? = null
 )
 
 /** Writes down what people have to be told. MUST be called inside a dbQuery block: if the change fails, there is no notice. */
@@ -38,26 +43,26 @@ object Notices {
      */
     fun expense(
         groupId: UUID, actorId: UUID?, payerId: UUID?, description: String, amount: Double, shares: Map<UUID, Double>,
-        event: NoticeEvent = NoticeEvent.EXPENSE
+        event: NoticeEvent = NoticeEvent.EXPENSE, period: RepeatPeriod? = null
     ) {
         val members = membersOf(groupId)
         val currency = currencyOf(groupId)
         val actor = nameOf(members, actorId)
         write(groupId, event, members.mapNotNull { (memberId, member) ->
             val user = member.userId?.takeIf { it != actorId } ?: return@mapNotNull null
-            user to NoticeData(actor, description, amount, currency, shares[memberId]?.takeIf { it > 0 }, memberId == payerId)
+            user to NoticeData(actor, description, amount, currency, shares[memberId]?.takeIf { it > 0 }, memberId == payerId, period?.name)
         })
     }
 
     /** Only the two people of the payment, and not the one who has written it down. */
-    fun settlement(groupId: UUID, actorId: UUID, payerId: UUID, receiverId: UUID, amount: Double, method: String, mustConfirm: Boolean = false) {
+    fun settlement(paymentId: UUID, groupId: UUID, actorId: UUID, payerId: UUID, receiverId: UUID, amount: Double, method: String, mustConfirm: Boolean = false) {
         val members = membersOf(groupId)
         val currency = currencyOf(groupId)
         val payer = members[payerId]?.userId
         val receiver = members[receiverId]?.userId
         val isWaived = method == Constants.Settlements.METHOD_WAIVED
         if (receiver != null && receiver != actorId && !isWaived) {
-            write(receiver, groupId, if (mustConfirm) NoticeEvent.PAYMENT_TO_CONFIRM else NoticeEvent.PAID, NoticeData(members.getValue(payerId).name, amount = amount, currency = currency))
+            write(receiver, groupId, if (mustConfirm) NoticeEvent.PAYMENT_TO_CONFIRM else NoticeEvent.PAID, NoticeData(members.getValue(payerId).name, amount = amount, currency = currency, paymentId = "$paymentId"))
         }
         if (payer != null && payer != actorId) {
             val event = if (isWaived) NoticeEvent.WAIVED else NoticeEvent.PAYMENT_NOTED

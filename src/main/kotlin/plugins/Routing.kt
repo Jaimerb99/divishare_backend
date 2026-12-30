@@ -7,6 +7,7 @@ import com.jrb.services.GoogleSignIn
 import com.jrb.services.GoogleClient
 import com.jrb.models.GenericResponse
 import com.jrb.routes.activityLogRoutes
+import com.jrb.routes.copyRoute
 import com.jrb.routes.currencyRoutes
 import com.jrb.routes.expenseRoutes
 import com.jrb.routes.groupRoutes
@@ -145,6 +146,7 @@ fun Application.configureRouting(workersEnabled: Boolean) {
         inviteRoutes()
         legalRoutes()
         homeRoute()
+        copyRoute()
         get("/health") { call.respond(HttpStatusCode.OK, "OK") }
     }
 }

@@ -5,6 +5,7 @@ import com.jrb.db.GroupsTable
 import com.jrb.db.NoticesTable
 import com.jrb.db.PushDevicesTable
 import com.jrb.db.factory.DatabaseFactory.dbQuery
+import com.jrb.models.NoticeCardDto
 import com.jrb.models.NoticeDto
 import com.jrb.models.NoticesDto
 import com.jrb.models.RegisterPushRequest
@@ -81,10 +82,12 @@ class NoticeService(private val dispatcher: NoticeDispatcher, private val balanc
         val rows = (NoticesTable innerJoin GroupsTable).select { (NoticesTable.userId eq userId) and (NoticesTable.id greater after) }
             .orderBy(NoticesTable.id to SortOrder.DESC).limit(MAX_ITEMS).toList().reversed()
         val items = rows.groupBy { it[NoticesTable.groupId] }.map { (groupId, notices) ->
+            val cards = NoticeText.cards(notices.map { NoticeEvent.valueOf(it[NoticesTable.event]) to Notices.read(it[NoticesTable.data]) }, lang)
             NoticeDto(
                 title = notices.first()[GroupsTable.name],
-                body = NoticeText.of(notices.map { NoticeEvent.valueOf(it[NoticesTable.event]) to Notices.read(it[NoticesTable.data]) }, lang),
-                groupId = groupId.toString()
+                body = NoticeText.plain(cards),
+                groupId = groupId.toString(),
+                cards = cards.map { NoticeCardDto(it.title, it.text, it.kind.name, it.lines, it.paymentId) }
             )
         }
         NoticesDto(maxOf(newest, after), items)

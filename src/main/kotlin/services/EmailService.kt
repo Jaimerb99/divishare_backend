@@ -6,13 +6,18 @@ import com.jrb.utils.Constants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Properties
+import javax.activation.DataHandler
 import javax.mail.Authenticator
 import javax.mail.Message
+import javax.mail.Part
 import javax.mail.PasswordAuthentication
 import javax.mail.Session
 import javax.mail.Transport
 import javax.mail.internet.InternetAddress
+import javax.mail.internet.MimeBodyPart
 import javax.mail.internet.MimeMessage
+import javax.mail.internet.MimeMultipart
+import javax.mail.util.ByteArrayDataSource
 
 class EmailService {
 
@@ -22,18 +27,38 @@ class EmailService {
         var deliveryEnabled: Boolean = true
     }
 
+    /** The text and, for whoever can see it, the drawn one, with its images inside. */
+    internal fun MimeMessage.write(mail: Mail) {
+        val drawn = MimeMultipart("related")
+        drawn.addBodyPart(MimeBodyPart().apply { setText(mail.html, Charsets.UTF_8.name(), "html") })
+        mail.images.forEach { name ->
+            val bytes = checkNotNull(EmailService::class.java.getResourceAsStream("/mail/$name")) { "Missing image: $name" }.use { it.readBytes() }
+            drawn.addBodyPart(MimeBodyPart().apply {
+                dataHandler = DataHandler(ByteArrayDataSource(bytes, "image/${name.substringAfterLast('.')}"))
+                fileName = name
+                contentID = "<$name>"
+                disposition = Part.INLINE
+            })
+        }
+        // The last one is the one preferred
+        setContent(MimeMultipart("alternative").apply {
+            addBodyPart(MimeBodyPart().apply { setText(mail.text, Charsets.UTF_8.name()) })
+            addBodyPart(MimeBodyPart().apply { setContent(drawn) })
+        })
+    }
+
     private val tag = Constants.Logging.EMAIL_SERVICE_TAG
 
     /** False while developing without a mail account (the message goes to the log) and in the tests. */
     val isConfigured: Boolean get() = deliveryEnabled && AppConfig.mailSender.isNotBlank()
 
-    suspend fun sendEmail(toEmail: String, subject: String, body: String): Boolean {
+    suspend fun send(toEmail: String, mail: Mail): Boolean {
         if (!isConfigured) {
             // Only outside production the body (it carries the code) goes to the log so development works without a mail account
             val message = if (AppConfig.isProduction) {
-                Constants.Logging.LogMessages.EMAIL_NOT_CONFIGURED_HIDDEN.format(toEmail, subject)
+                Constants.Logging.LogMessages.EMAIL_NOT_CONFIGURED_HIDDEN.format(toEmail, mail.subject)
             } else {
-                Constants.Logging.LogMessages.EMAIL_NOT_CONFIGURED.format(toEmail, subject, body)
+                Constants.Logging.LogMessages.EMAIL_NOT_CONFIGURED.format(toEmail, mail.subject, mail.text)
             }
             AppLogger.warn(tag, message)
             return false
@@ -43,6 +68,8 @@ class EmailService {
                 val props = Properties().apply {
                     put(Constants.Email.SMTP_AUTH_KEY, Constants.Email.TRUE_VALUE)
                     put(Constants.Email.SMTP_STARTTLS_KEY, Constants.Email.TRUE_VALUE)
+                    put(Constants.Email.SMTP_STARTTLS_REQUIRED_KEY, Constants.Email.TRUE_VALUE)
+                    Constants.Email.SMTP_TIMEOUT_KEYS.forEach { put(it, Constants.Email.SMTP_TIMEOUT_MS) }
                     put(Constants.Email.SMTP_HOST_KEY, AppConfig.mailHost)
                     put(Constants.Email.SMTP_PORT_KEY, AppConfig.mailPort)
                 }
@@ -54,10 +81,10 @@ class EmailService {
                 })
 
                 val message = MimeMessage(session).apply {
-                    setFrom(InternetAddress(AppConfig.mailSender))
+                    setFrom(InternetAddress(AppConfig.mailSender, "DiviShare", Charsets.UTF_8.name()))
                     setRecipients(Message.RecipientType.TO, InternetAddress.parse(toEmail))
-                    this.subject = subject
-                    setText(body)
+                    setSubject(mail.subject, Charsets.UTF_8.name())
+                    write(mail)
                 }
 
                 Transport.send(message)

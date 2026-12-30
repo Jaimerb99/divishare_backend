@@ -6,41 +6,70 @@ import java.text.NumberFormat
 import java.util.Currency
 import java.util.Locale
 
+/** What the picture of a notification says. */
+enum class NoticeKind { EXPENSE, PAYMENT, REMINDER, PERSON }
+
+/**
+ * One notification: [title] says what has happened, with its amount, and [text] what it means for whoever reads it.
+ * [lines] is what it sums up, when it is about several things. [paymentId] is the payment that they can answer from the notification itself.
+ */
+class NoticeCard(val title: String, val text: String, val kind: NoticeKind, val lines: List<String> = emptyList(), val paymentId: String? = null)
+
 /** Notices in words. */
 object NoticeText {
-    // From here on they are counted instead of told one by one
-    private const val MOST_LINES = 3
+    // The rest is in the app
+    private const val MOST_LINES = 6
 
-    /** The body of what has happened in one group. */
-    fun of(notices: List<Pair<NoticeEvent, NoticeData>>, lang: AppLanguage): String {
-        if (notices.size <= MOST_LINES) return notices.joinToString("\n") { (event, data) -> line(event, data, lang) }
-        // What is about money of theirs is always said; the rest is counted
-        val personal = notices.filter { it.first != NoticeEvent.EXPENSE && it.first != NoticeEvent.REPEATED }.takeLast(MOST_LINES - 1)
-        val others = notices.size - personal.size
-        return (personal.map { (event, data) -> line(event, data, lang) } + Messages.get("notice_many", lang, others)).joinToString("\n")
+    /** What has happened in one group: a single notification that sums it up, and one more for each payment that waits for an answer. */
+    fun cards(notices: List<Pair<NoticeEvent, NoticeData>>, lang: AppLanguage): List<NoticeCard> {
+        val (toAnswer, rest) = notices.partition { it.first == NoticeEvent.PAYMENT_TO_CONFIRM }
+        val told = rest.map { (event, data) -> card(event, data, lang) }
+        return listOfNotNull(if (told.size > 1) summary(rest, told, lang) else told.singleOrNull()) + toAnswer.map { (event, data) -> card(event, data, lang) }
     }
 
-    private fun line(event: NoticeEvent, data: NoticeData, lang: AppLanguage): String {
-        val amount = money(data.amount, data.currency, lang)
-        return when (event) {
-            NoticeEvent.EXPENSE -> Messages.get("notice_expense", lang, data.actor, data.description, amount) + ending(data, lang)
-            NoticeEvent.REPEATED -> Messages.get("notice_repeated", lang, data.description, amount) + ending(data, lang)
-            NoticeEvent.REPEAT_STOPPED -> Messages.get("notice_repeat_stopped", lang, data.description)
-            NoticeEvent.PAID -> Messages.get("notice_paid", lang, data.actor, amount)
-            NoticeEvent.PAYMENT_NOTED -> Messages.get("notice_payment_noted", lang, data.actor, amount)
-            NoticeEvent.PAYMENT_TO_CONFIRM -> Messages.get("notice_payment_to_confirm", lang, data.actor, amount)
-            NoticeEvent.PAYMENT_CONFIRMED -> Messages.get("notice_payment_confirmed", lang, data.actor, amount)
-            NoticeEvent.PAYMENT_REFUSED -> Messages.get("notice_payment_refused", lang, data.actor, amount)
-            NoticeEvent.WAIVED -> Messages.get("notice_waived", lang, data.actor, amount)
-            NoticeEvent.JOINED -> Messages.get("notice_joined", lang, data.actor)
-            NoticeEvent.REMINDER -> Messages.get("notice_reminder", lang, data.actor, amount)
+    /** All of it in one text, for the versions of the app that only show one. */
+    fun plain(cards: List<NoticeCard>): String = cards.joinToString("\n") { card -> (listOf(card.title) + card.lines.ifEmpty { listOf(card.text) }).joinToString("\n") }
+
+    private fun summary(notices: List<Pair<NoticeEvent, NoticeData>>, told: List<NoticeCard>, lang: AppLanguage): NoticeCard {
+        val lines = told.takeLast(MOST_LINES).map { it.title }
+        if (notices.any { !it.first.isNewExpense }) {
+            val kind = told.map { it.kind }.distinct().singleOrNull() ?: NoticeKind.EXPENSE
+            return NoticeCard(Messages.get("notice_many", lang, told.size), told.last().title, kind, lines)
         }
+        val share = notices.sumOf { it.second.share ?: 0.0 }
+        val text = if (share > 0) Messages.get("notice_many_share", lang, money(share, notices.first().second.currency, lang)) else Messages.get("notice_not_yours", lang)
+        return NoticeCard(Messages.get("notice_many_expenses", lang, told.size), text, NoticeKind.EXPENSE, lines)
     }
 
-    private fun ending(data: NoticeData, lang: AppLanguage): String = when {
-        data.mine -> " " + Messages.get("notice_you_paid", lang)
-        data.share != null -> " " + Messages.get("notice_your_share", lang, money(data.share, data.currency, lang))
-        else -> ""
+    private val NoticeEvent.isNewExpense get() = this == NoticeEvent.EXPENSE || this == NoticeEvent.REPEATED
+
+    private fun card(event: NoticeEvent, data: NoticeData, lang: AppLanguage): NoticeCard {
+        val amount = money(data.amount, data.currency, lang)
+        fun text(key: String, vararg args: Any) = Messages.get(key, lang, *args)
+        val share = data.share?.let { " " + text("notice_your_share", money(it, data.currency, lang)) }
+        return when (event) {
+            NoticeEvent.EXPENSE -> NoticeCard(
+                text("notice_expense", data.description, amount),
+                if (data.mine) text("notice_expense_mine", data.actor) else text("notice_expense_by", data.actor) + (share ?: (" " + text("notice_not_yours"))),
+                NoticeKind.EXPENSE
+            )
+            NoticeEvent.REPEATED -> NoticeCard(
+                text("notice_expense", data.description, amount),
+                // One written down by the version before does not say how often
+                (data.period?.let { text("notice_repeated_${it.lowercase()}") } ?: text("notice_repeated")) + if (data.mine) " " + text("notice_repeated_mine") else share.orEmpty(),
+                NoticeKind.EXPENSE
+            )
+            NoticeEvent.REPEAT_STOPPED -> NoticeCard(text("notice_repeat_stopped", data.description), text("notice_repeat_stopped_text"), NoticeKind.EXPENSE)
+            NoticeEvent.PAID -> NoticeCard(text("notice_paid", data.actor, amount), text("notice_counted"), NoticeKind.PAYMENT)
+            NoticeEvent.PAYMENT_NOTED -> NoticeCard(text("notice_payment_noted", data.actor, amount), text("notice_counted"), NoticeKind.PAYMENT)
+            NoticeEvent.PAYMENT_TO_CONFIRM ->
+                NoticeCard(text("notice_payment_to_confirm", data.actor, amount), text("notice_payment_to_confirm_text"), NoticeKind.PAYMENT, paymentId = data.paymentId)
+            NoticeEvent.PAYMENT_CONFIRMED -> NoticeCard(text("notice_payment_confirmed", data.actor, amount), text("notice_payment_confirmed_text"), NoticeKind.PAYMENT)
+            NoticeEvent.PAYMENT_REFUSED -> NoticeCard(text("notice_payment_refused", data.actor, amount), text("notice_payment_refused_text"), NoticeKind.PAYMENT)
+            NoticeEvent.WAIVED -> NoticeCard(text("notice_waived", data.actor, amount), text("notice_waived_text"), NoticeKind.PAYMENT)
+            NoticeEvent.JOINED -> NoticeCard(text("notice_joined", data.actor), text("notice_joined_text", data.actor), NoticeKind.PERSON)
+            NoticeEvent.REMINDER -> NoticeCard(text("notice_reminder", data.actor, amount), text("notice_reminder_text", data.actor), NoticeKind.REMINDER)
+        }
     }
 
     private fun money(amount: Double, currency: String, lang: AppLanguage): String {

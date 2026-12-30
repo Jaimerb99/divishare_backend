@@ -124,7 +124,7 @@ class SettlementService {
                     action = Constants.Audit.ACTION_CREATE,
                     timestamp = now
                 )
-                Notices.settlement(targetGroupId, authenticatedUserId, payerId, receiverId, request.amount, request.method, mustConfirm)
+                Notices.settlement(newSettlementId, targetGroupId, authenticatedUserId, payerId, receiverId, request.amount, request.method, mustConfirm)
                 SettledAccounts.close(targetGroupId, now)
 
                 AppLogger.info(tag, Constants.Logging.LogMessages.SETTLEMENT_CREATE_SUCCESS.format(request.id))

@@ -30,6 +30,8 @@ Si la clave se escapa, bórrala en Google Cloud → **Cuentas de servicio → Cl
 | Alguien se une | Al resto del grupo |
 | Recordatorio de deuda | A quien debe, una vez cada 12 horas como mucho |
 
+`NoticeText` escribe cada aviso: el **título** dice qué ha pasado y cuánto, y el **texto**, qué supone para quien lo lee. Varios avisos seguidos se resumen en uno. Un pago por confirmar va siempre aparte y en Android se contesta con dos botones.
+
 Los avisos se borran a los 14 días. Si se cambian las claves, hay que volver a activar los avisos en cada navegador.
 
 ## Enlaces de invitación

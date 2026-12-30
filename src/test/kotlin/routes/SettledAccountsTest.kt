@@ -133,7 +133,7 @@ class SettledAccountsTest {
         assertTrue(payments(w).single().isPending())
         assertEquals(1, debts(w))
         assertNull(expenses(w).single().closedAt())
-        assertContains(news(w.owner), "Entra a confirmarlo")
+        assertContains(news(w.owner), "Confírmalo para cuadrar")
 
         // Neither the one who pays nor somebody from outside can say that the money has arrived
         assertEquals(HttpStatusCode.Forbidden, confirm(w.member, payment))
@@ -143,7 +143,7 @@ class SettledAccountsTest {
         assertFalse(payments(w).single().isPending())
         assertEquals(0, debts(w))
         assertNotNull(expenses(w).single().closedAt())
-        assertContains(news(w.member), "ha confirmado tu pago")
+        assertContains(news(w.member), "ha recibido tus")
     }
 
     @Test
@@ -155,7 +155,7 @@ class SettledAccountsTest {
         assertEquals(HttpStatusCode.NoContent, undo(w.owner, payment))
         assertTrue(payments(w).isEmpty())
         assertEquals(1, debts(w))
-        assertContains(news(w.member), "no ha recibido tu pago")
+        assertContains(news(w.member), "no ha recibido tus")
         assertEquals(HttpStatusCode.NotFound, confirm(w.owner, payment))
     }
 
