@@ -42,8 +42,8 @@ class NoticesTest {
 
         val (address, message) = sent.single()
         assertContains(address, "device-member")
-        assertEquals("Trip", message.title)
-        assertContains(message.body.replace('\u00a0', ' '), "«100% Cena»: 86,40 €. Tu parte: 43,20 €.")
+        assertEquals("100% Cena · 86,40 €", message.title.replace('\u00a0', ' '))
+        assertContains(message.body.replace('\u00a0', ' '), "Te tocan 43,20 €.\nTrip")
         assertEquals("./?group=${w.groupId}", message.url)
     }
 
@@ -76,7 +76,7 @@ class NoticesTest {
     fun `many changes are told in few words`() = runTestApp {
         val w = newWorld()
         repeat(6) { createExpense(w.owner, w.groupId, w.owner, listOf(w.member)) }
-        assertContains(news(w.member), "6 novedades más")
+        assertContains(news(w.member), "6 gastos nuevos")
     }
 
     @Test
@@ -120,7 +120,7 @@ class NoticesTest {
         assertEquals(HttpStatusCode.Conflict, remind(w.member, w.ownerRef))
         assertEquals(HttpStatusCode.NoContent, remind(w.owner, w.memberRef))
         assertEquals(HttpStatusCode.TooManyRequests, remind(w.owner, w.memberRef))
-        assertContains(news(w.member).replace('\u00a0', ' '), "te recuerda que le debes 15,00 €")
+        assertContains(news(w.member).replace('\u00a0', ' '), "Tienes 15,00 € pendientes con")
 
         api(HttpMethod.Post, "/groups/${w.groupId}/members", w.owner, Fixtures.addGhostMembersBody("Marta"))
         val ghost = api(HttpMethod.Get, "/groups", w.owner).bodyAsText().toJson().items().single().arrayField("members").first { it.field("userId") == null }.field("id")!!

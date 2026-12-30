@@ -140,7 +140,7 @@ class RecurringExpenseService {
             groupId = groupId, userId = row[RecurringExpensesTable.createdById], entityType = Constants.Audit.ENTITY_EXPENSE,
             entityId = expenseId, action = Constants.Audit.ACTION_CREATE, timestamp = now, changesSummary = description
         )
-        Notices.expense(groupId, null, payer.takeIf { payers.isEmpty() }, description, amount, shares.associate { UUID.fromString(it.memberId) to it.amount }, NoticeEvent.REPEATED)
+        Notices.expense(groupId, null, payer.takeIf { payers.isEmpty() }, description, amount, shares.associate { UUID.fromString(it.memberId) to it.amount }, NoticeEvent.REPEATED, period)
         return true
     }
 

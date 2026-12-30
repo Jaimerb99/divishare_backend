@@ -55,7 +55,7 @@ class RecurringExpenseTest {
         assertEquals(5, expenses(w).size)
         val balance = api(HttpMethod.Get, "/groups/${w.groupId}/balance", w.owner).bodyAsText().toJson().arrayField("transfers").single()
         assertEquals("1750.0", balance.field("amount"))
-        assertTrue(api(HttpMethod.Get, "/notifications?after=0", w.owner, lang = "es").bodyAsText().contains("novedades"))
+        assertTrue(api(HttpMethod.Get, "/notifications?after=0", w.owner, lang = "es").bodyAsText().contains("gastos nuevos"))
     }
 
     @Test
@@ -80,7 +80,7 @@ class RecurringExpenseTest {
         service.addDue(day("2026-02-06"))
         assertEquals(1, expenses(w).size)
         // Whoever stays is told: otherwise nobody would notice that the rent is missing
-        assertTrue(api(HttpMethod.Get, "/notifications?after=0", w.owner, lang = "es").bodyAsText().contains("«Rent» ha dejado de repetirse"))
+        assertTrue(api(HttpMethod.Get, "/notifications?after=0", w.owner, lang = "es").bodyAsText().contains("«Rent» ya no se repite"))
     }
 
     @Test

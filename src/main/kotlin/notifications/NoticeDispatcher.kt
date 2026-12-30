@@ -74,14 +74,21 @@ class NoticeDispatcher(private val channel: suspend () -> PushChannel) {
         coroutineScope {
             batches.forEach { batch ->
                 dbQuery { devicesOf(batch.userId) }.forEach { device ->
-                    launch { atOnce.withPermit { send(device, messageOf(batch, device.language)) } }
+                    launch { atOnce.withPermit { messagesOf(batch, device).forEach { send(device, it) } } }
                 }
             }
         }
     }
 
-    private fun messageOf(batch: Batch, language: AppLanguage) =
-        PushMessage(batch.groupName, NoticeText.of(batch.notices, language), "./?group=${batch.groupId}", batch.groupId.toString())
+    // The group goes last: the title is for what has happened. A payment to answer has its own, that nothing else covers
+    private fun messagesOf(batch: Batch, device: Device): List<PushMessage> {
+        val messages = NoticeText.cards(batch.notices, device.language).map { card ->
+            val body = (card.lines.ifEmpty { listOf(card.text) } + batch.groupName).joinToString("\n")
+            PushMessage(card.title, body, "./?group=${batch.groupId}", card.paymentId ?: batch.groupId.toString())
+        }
+        // A phone is only woken up, and once is enough
+        return if (device.address.address.startsWith(FirebaseChannel.PREFIX)) messages.take(1) else messages
+    }
 
     /** What the "send me a test" button uses. Null when that device is not registered or has no session. */
     suspend fun sendNow(userId: UUID, deviceId: String, text: (AppLanguage) -> PushMessage): PushResult? =
